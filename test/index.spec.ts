@@ -8,6 +8,7 @@ describe('FetchCustom', () => {
 
   beforeEach(async () => {
     await local.start();
+    local.requestCount = 0;
     base = `http://${local.hostname}:${local.port}/`;
   });
 
@@ -109,6 +110,8 @@ describe('FetchCustom', () => {
     await instance.fetchCustom(url);
     const { data } = await instance.toJson();
     expect(data).toEqual({ test: 'ok' });
+    expect(local.requestCount).toEqual(3);
+    expect(instance.showResponseErrorClass()).toBeUndefined();
   });
 
   it('should stop retrying after exhausting attempts', async () => {
@@ -158,7 +161,7 @@ describe('FetchCustom', () => {
     const instance = new FetchCustom({ isShowLogsFetch: false });
     await instance.fetchCustom(url, {
       method: 'POST',
-      body: { name: 'Ada', age: 30 } as unknown as BodyInit,
+      body: { name: 'Ada', age: 30 },
       bodySchema,
     });
     const { data } = await instance.toJson<{ receivedBody: string }>();
@@ -173,7 +176,7 @@ describe('FetchCustom', () => {
     const instance = new FetchCustom({ isShowLogsFetch: false });
     await instance.fetchCustom(url, {
       method: 'POST',
-      body: body as unknown as BodyInit,
+      body: body,
     });
     const { data } = await instance.toJson<{ receivedBody: string }>();
     expect(data!.receivedBody).toContain('__proto__');
@@ -191,7 +194,7 @@ describe('FetchCustom', () => {
     });
     await instance.fetchCustom(url, {
       method: 'POST',
-      body: body as unknown as BodyInit,
+      body: body,
     });
     const { data } = await instance.toJson<{ receivedBody: string }>();
     expect(data!.receivedBody).not.toContain('__proto__');
@@ -214,7 +217,7 @@ describe('FetchCustom', () => {
     });
     await instance.fetchCustom(url, {
       method: 'POST',
-      body: deeplyNested as unknown as BodyInit,
+      body: deeplyNested,
     });
     expect(instance.showResponseErrorClass()?.message).toContain('max depth');
   });
@@ -229,7 +232,7 @@ describe('FetchCustom', () => {
     });
     await instance.fetchCustom(url, {
       method: 'POST',
-      body: circular as unknown as BodyInit,
+      body: circular,
     });
     expect(instance.showResponseErrorClass()?.message).toContain('max depth');
   });
@@ -258,5 +261,153 @@ describe('FetchCustom', () => {
       dispatcher: callDispatcher,
     });
     fetchSpy.mockRestore();
+  });
+
+  it('should clear error flags when a retry succeeds after a timeout', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'));
+    const instance = new FetchCustom({
+      isShowLogsFetch: false,
+      retry: { attempts: 2, delayMs: 1 },
+    });
+    await instance.fetchCustom(`${base}json-type`);
+    fetchSpy.mockRestore();
+    expect(instance.response?.status).toEqual(200);
+    expect(instance.isTimeoutError).equal(false);
+    expect(instance.domException).toBeUndefined();
+    expect(instance.showResponseErrorClass()).toBeUndefined();
+  });
+
+  it('should stop waiting for the next retry when the signal aborts', async () => {
+    const controller = new AbortController();
+    const instance = new FetchCustom({
+      isShowLogsFetch: false,
+      retry: { attempts: 3, delayMs: 3000 },
+    });
+    setTimeout(() => controller.abort(), 100);
+    await instance.fetchCustom(`${base}always-fails`, {
+      signal: controller.signal,
+    });
+    expect(instance.fetchTimeMs).toBeLessThan(1500);
+    expect(instance.isAbortError).equal(true);
+    expect(instance.showResponseErrorClass()?.status).toEqual(408);
+    expect(local.requestCount).toEqual(1);
+  });
+
+  it('should not retry once the signal of the caller has timed out', async () => {
+    const retryOn = vi.fn(() => true);
+    const instance = new FetchCustom({
+      isShowLogsFetch: false,
+      retry: { attempts: 3, delayMs: 1, retryOn },
+    });
+    await instance.fetchCustom(`${base}json-type-time-out`, {
+      signal: AbortSignal.timeout(50),
+    });
+    expect(instance.isTimeoutError).equal(true);
+    expect(retryOn).not.toHaveBeenCalled();
+  });
+
+  it('should still retry when the constructor timeout expires', async () => {
+    const instance = new FetchCustom({
+      isShowLogsFetch: false,
+      timeout: 50,
+      retry: { attempts: 2, delayMs: 1 },
+    });
+    await instance.fetchCustom(`${base}json-type-time-out`);
+    expect(instance.isTimeoutError).equal(true);
+    expect(local.requestCount).toEqual(2);
+  });
+
+  describe('headers with a JSON body', () => {
+    const send = async (
+      headers?: HeadersInit,
+      input: string | Request = `${base}echo`,
+    ) => {
+      const instance = new FetchCustom({ isShowLogsFetch: false });
+      await instance.fetchCustom(input, {
+        method: 'POST',
+        body: { a: 1 },
+        headers,
+      });
+      const { data } = await instance.toJson<{
+        headers: Record<string, string>;
+      }>();
+      return data!.headers;
+    };
+
+    it.each([
+      ['plain object', () => ({ Authorization: 'Bearer x' })],
+      ['Headers', () => new Headers({ Authorization: 'Bearer x' })],
+      ['entries', () => [['Authorization', 'Bearer x']] as [string, string][]],
+    ])('should keep headers given as %s', async (_name, build) => {
+      const headers = await send(build());
+      expect(headers.authorization).toEqual('Bearer x');
+      expect(headers['content-type']).toEqual('application/json');
+    });
+
+    it('should keep the headers of a Request input', async () => {
+      const request = new Request(`${base}echo`, {
+        headers: { Authorization: 'Bearer x' },
+      });
+      const headers = await send(undefined, request);
+      expect(headers.authorization).toEqual('Bearer x');
+      expect(headers['content-type']).toEqual('application/json');
+    });
+
+    it('should respect a custom content-type whatever its casing', async () => {
+      const headers = await send({
+        'content-type': 'application/vnd.api+json',
+      });
+      expect(headers['content-type']).toEqual('application/vnd.api+json');
+    });
+  });
+
+  describe('bodies with a "constructor" key', () => {
+    const send = async (body: object, stripDangerousKeys: boolean) => {
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        stripDangerousKeys,
+      });
+      await instance.fetchCustom(`${base}echo`, { method: 'POST', body });
+      const { data } = await instance.toJson<{ receivedBody: string }>();
+      return JSON.parse(data!.receivedBody);
+    };
+
+    it('should strip it at the top level and when nested', async () => {
+      const body = JSON.parse(
+        '{"a":1,"constructor":{"prototype":{"x":1}},"list":[{"constructor":{"prototype":{"x":1}},"b":2}]}',
+      );
+      expect(await send(body, true)).toEqual({ a: 1, list: [{ b: 2 }] });
+    });
+
+    it('should send it as JSON when stripping is disabled', async () => {
+      const body = { constructor: 'Ford', a: 1 };
+      expect(JSON.stringify(await send(body, false))).toEqual(
+        JSON.stringify(body),
+      );
+    });
+
+    it('should serialize objects without a prototype', async () => {
+      const body = Object.assign(Object.create(null), { a: 1 });
+      expect(await send(body, true)).toEqual({ a: 1 });
+    });
+  });
+
+  it('should return falsy bodies as data instead of throwing', async () => {
+    const instance = new FetchCustom({ isShowLogsFetch: false });
+    await instance.fetchCustom(`${base}json-false`);
+    expect(await instance.toJson()).toEqual({ data: false, error: undefined });
+
+    await instance.fetchCustom(`${base}empty`);
+    expect(await instance.toText()).toEqual({ data: '', error: undefined });
+  });
+
+  it('should return an error when the body is not valid JSON', async () => {
+    const instance = new FetchCustom({ isShowLogsFetch: false });
+    await instance.fetchCustom(`${base}empty`);
+    const { data, error } = await instance.toJson();
+    expect(data).toBeUndefined();
+    expect(error).toBeInstanceOf(SyntaxError);
   });
 });

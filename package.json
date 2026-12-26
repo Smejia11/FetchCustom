@@ -13,7 +13,7 @@
     "url": "git+https://github.com/Smejia11/FetchCustom.git"
   },
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run && tsc -p tsconfig.test.json",
     "build": "tsc",
     "check-format": "prettier --check \"{src,test}/**/*.{ts,tsx,js,jsx}\"",
     "ci": "pnpm run build && pnpm run check-format && pnpm run test",

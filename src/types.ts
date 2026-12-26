@@ -1,6 +1,12 @@
 export type RequestInfo = string | URL | Request;
 
-export interface FetchCustomRequestInit extends RequestInit {
+export interface FetchCustomRequestInit extends Omit<RequestInit, 'body'> {
+  /**
+   * Anything the native `fetch` accepts, or a plain object/array, which is
+   * serialized to JSON. Typed as `object` so values typed with an `interface`
+   * are accepted too; class instances are not serialized.
+   */
+  body?: RequestInit['body'] | object;
   /**
    * A fast-json-stringify JSON Schema describing the shape of `body`.
    * When provided, the body is serialized with a compiled fast-json-stringify

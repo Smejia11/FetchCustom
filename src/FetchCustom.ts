@@ -45,8 +45,18 @@ export class ResponseError extends Error {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits `ms`, resolving early if `signal` aborts in the meantime. */
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 const compiledStringifiers = new WeakMap<object, (data: unknown) => string>();
@@ -65,9 +75,26 @@ function stringifyBody(body: unknown, schema?: object): string {
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isPlainObjectValue(value: unknown): value is Record<string, unknown> {
-  return (
-    value !== null && typeof value === 'object' && value.constructor === Object
+  if (value === null || typeof value !== 'object') return false;
+  // Look at the prototype rather than `value.constructor`: the latter is
+  // shadowed when the data itself has a key named "constructor".
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+function withJsonContentType(
+  input: RequestInfo,
+  init: FetchCustomRequestInit,
+): Headers {
+  // Headers passed in `init` replace the ones of a Request input, so start from
+  // the latter when the caller gave none in order not to drop them.
+  const headers = new Headers(
+    init.headers ?? (input instanceof Request ? input.headers : undefined),
   );
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return headers;
 }
 
 const MAX_STRIP_DEPTH = 20;
@@ -144,7 +171,7 @@ export class FetchCustom {
     return this.isShowLogsFetch ?? false;
   }
 
-  isPlainObject = (value: unknown) => value?.constructor === Object;
+  isPlainObject = (value: unknown) => isPlainObjectValue(value);
 
   public showResponseErrorClass() {
     if (this.responseError) return this.responseError;
@@ -256,12 +283,15 @@ export class FetchCustom {
     input: RequestInfo,
     init?: FetchCustomRequestInit,
   ): Promise<FetchCustom> {
-    this.resetState();
     const start = new Date();
     const totalAttempts = Math.max(1, this.retryOptions?.attempts ?? 1);
+    const callerSignal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined);
 
     try {
       for (let attempt = 0; attempt < totalAttempts; attempt++) {
+        // Don't let a failed attempt leak its error state into the next one.
+        this.resetState();
         try {
           let requestInput: RequestInfo = input;
           let initOptions = init;
@@ -291,10 +321,7 @@ export class FetchCustom {
               initOptions = {
                 ...rest,
                 body: stringifyBody(bodyToSerialize, bodySchema),
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...initOptions.headers,
-                },
+                headers: withJsonContentType(requestInput, initOptions),
               };
             }
           }
@@ -316,7 +343,7 @@ export class FetchCustom {
             };
           }
 
-          let res = await fetch(requestInput, initOptions);
+          let res = await fetch(requestInput, initOptions as RequestInit);
 
           if (this.interceptorsOptions?.response) {
             res = await this.interceptorsOptions.response(res);
@@ -333,14 +360,23 @@ export class FetchCustom {
         } catch (error) {
           const handledError = this.handleFetchError(error);
           const isLastAttempt = attempt === totalAttempts - 1;
-          if (isLastAttempt) return this;
+          // Once the caller's signal has aborted no further attempt can succeed.
+          if (isLastAttempt || callerSignal?.aborted) return this;
 
           const shouldRetry = this.retryOptions?.retryOn
             ? this.retryOptions.retryOn(handledError, this.response)
             : this.defaultRetryOn();
           if (!shouldRetry) return this;
 
-          await sleep(this.getRetryDelay(this.retryOptions!, attempt));
+          await sleep(
+            this.getRetryDelay(this.retryOptions!, attempt),
+            callerSignal,
+          );
+          if (callerSignal?.aborted) {
+            this.resetState();
+            this.handleFetchError(callerSignal.reason);
+            return this;
+          }
         }
       }
       return this;
@@ -356,9 +392,8 @@ export class FetchCustom {
       throw new Error('Response is not available');
     }
     const [err, res] = await result<T>(this.response.json() as Promise<T>);
-    if (err) return { error: err, data: undefined };
-    if (res) return { data: res as T, error: undefined };
-    throw new Error('Unknown error');
+    if (err !== null) return { error: err, data: undefined };
+    return { data: res as T, error: undefined };
   }
 
   async toText<T>() {
@@ -366,9 +401,8 @@ export class FetchCustom {
       throw new Error('Response is not available');
     }
     const [err, res] = await result<T>(this.response.text() as Promise<T>);
-    if (err) return { error: err, data: undefined };
-    if (res) return { data: res as T, error: undefined };
-    throw new Error('Unknown error');
+    if (err !== null) return { error: err, data: undefined };
+    return { data: res as T, error: undefined };
   }
 
   async toBlob<T>() {
@@ -376,8 +410,7 @@ export class FetchCustom {
       throw new Error('Response is not available');
     }
     const [err, res] = await result<T>(this.response.blob() as Promise<T>);
-    if (err) return { error: err, data: undefined };
-    if (res) return { data: res as T, error: undefined };
-    throw new Error('Unknown error');
+    if (err !== null) return { error: err, data: undefined };
+    return { data: res as T, error: undefined };
   }
 }

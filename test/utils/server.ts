@@ -1,14 +1,16 @@
 import EventEmitter from 'node:events';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 export default class TestServer extends EventEmitter.EventEmitter {
   server: http.Server<typeof http.IncomingMessage, typeof http.ServerResponse>;
   hostname: string;
   nextResponseHandler: any;
   failuresBeforeSuccess: number = 0;
+  requestCount: number = 0;
   constructor(hostname: string) {
     super();
-    this.server = http.createServer(this.router);
+    this.server = http.createServer(this.router.bind(this));
     // Node 8 default keepalive timeout is 5000ms
     // make it shorter here as we want to close server quickly at the end of tests
     this.server.keepAliveTimeout = 1000;
@@ -29,21 +31,23 @@ export default class TestServer extends EventEmitter.EventEmitter {
       host = host.slice(1, -1);
     }
 
-    this.server.listen(3000, host);
-    console.log(
-      'listening',
-      this.once('listening', () => this.server),
+    // Port 0 picks a free port, so tests never reuse a pooled connection to a
+    // server that was already stopped.
+    await new Promise<void>((resolve) =>
+      this.server.listen(0, host, () => resolve()),
     );
   }
 
   async stop() {
-    this.server.close();
-    this.once('close', () => this.server);
+    const closed = new Promise<void>((resolve) =>
+      this.server.close(() => resolve()),
+    );
+    this.server.closeAllConnections();
+    await closed;
   }
 
   get port() {
-    const address = this.server.address();
-    return 3000;
+    return (this.server.address() as AddressInfo).port;
   }
 
   mockResponse(responseHandler: any) {
@@ -53,6 +57,7 @@ export default class TestServer extends EventEmitter.EventEmitter {
 
   router(request: any, res: any) {
     const p = request.url;
+    this.requestCount += 1;
 
     if (p === '/mocked') {
       if (this.nextResponseHandler) {
@@ -110,6 +115,15 @@ export default class TestServer extends EventEmitter.EventEmitter {
       res.end(JSON.stringify({ test: 'fail' }));
     }
 
+    if (p === '/json-false') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end('false');
+    }
+
+    if (p === '/empty') {
+      res.end();
+    }
+
     if (p === '/echo') {
       let raw = '';
       request.on('data', (chunk: Buffer) => {
@@ -118,7 +132,9 @@ export default class TestServer extends EventEmitter.EventEmitter {
       request.on('end', () => {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ receivedBody: raw }));
+        res.end(
+          JSON.stringify({ receivedBody: raw, headers: request.headers }),
+        );
       });
       return;
     }

@@ -1,0 +1,26 @@
+import { describe, it } from 'vitest';
+import { FetchCustom } from '../src/index.js';
+
+interface User {
+  name: string;
+}
+
+// Only type-checked (`tsc -p tsconfig.test.json`), never run.
+describe('fetchCustom body types', () => {
+  const { fetchCustom } = new FetchCustom();
+  const user: User = { name: 'Ada' };
+
+  it('should accept plain objects, interfaces, arrays and native bodies', () => {
+    fetchCustom('/', { body: { key: 'value' } });
+    fetchCustom('/', { body: user });
+    fetchCustom('/', { body: [user] });
+    fetchCustom('/', { body: 'text' });
+    fetchCustom('/', { body: new FormData() });
+    fetchCustom('/', { body: null });
+  });
+
+  it('should reject primitives fetch does not accept', () => {
+    // @ts-expect-error a number is not a valid body
+    fetchCustom('/', { body: 1 });
+  });
+});
