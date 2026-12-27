@@ -36,11 +36,17 @@ export class ResponseError extends Error {
   }
 
   toStringResponseError(): string {
+    // The body of a response is an unread stream, which has no useful text form.
+    const hasPrintableBody =
+      this.body != null && !(this.body instanceof ReadableStream);
+    const bodyLine = hasPrintableBody
+      ? `
+            Body: ${JSON.stringify(this.body)}`
+      : '';
     return `${this.name}: ${this.message}
             Status: ${this.status} ${this.statusText}
             URL: ${this.url}
-            Headers: ${JSON.stringify(this.headers)}
-            Body: ${JSON.stringify(this.body)}
+            Headers: ${JSON.stringify(this.headers)}${bodyLine}
             Timestamp: ${this.timestamp}`;
   }
 }
@@ -120,6 +126,45 @@ function stripDangerousKeys(value: unknown, depth: number = 0): unknown {
   return clean;
 }
 
+/** The signal `fetch` would honor: `init.signal`, else the Request's own. */
+function effectiveSignal(
+  input: RequestInfo,
+  init?: FetchCustomRequestInit,
+): AbortSignal | null | undefined {
+  if (init?.signal !== undefined) return init.signal;
+  return input instanceof Request ? input.signal : undefined;
+}
+
+/**
+ * `fetch` rejects with a TypeError both for network failures and for requests
+ * it can't even build (malformed URL, invalid header, GET with a body...).
+ * Building the request again tells them apart.
+ */
+function isValidRequest(
+  input: RequestInfo,
+  init?: FetchCustomRequestInit,
+): boolean {
+  try {
+    new Request(input instanceof Request ? input.url : input, {
+      method: init?.method ?? (input instanceof Request ? input.method : 'GET'),
+      headers: init?.headers,
+      // The real body may be a stream that was already consumed.
+      body: init?.body == null ? undefined : 'body',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Network failure of a request made by user code, such as an interceptor. */
+function isNativeNetworkError(error: unknown): boolean {
+  return (
+    error instanceof TypeError &&
+    (error.message === 'fetch failed' || error.message === 'terminated')
+  );
+}
+
 function combineSignals(
   signals: Array<AbortSignal | null | undefined>,
 ): AbortSignal | undefined {
@@ -150,6 +195,7 @@ export class FetchCustom {
   isNetworkError: boolean = false;
   isUnknownDomError: boolean = false;
   isSecurityError: boolean = false;
+  private isRequestError: boolean = false;
   private isShowLogsFetch: boolean = true;
   private timeoutMs?: number;
   private retryOptions?: RetryOptions;
@@ -191,9 +237,10 @@ export class FetchCustom {
     this.isNetworkError = false;
     this.isUnknownDomError = false;
     this.isSecurityError = false;
+    this.isRequestError = false;
   }
 
-  private handleFetchError(error: unknown): Error {
+  private handleFetchError(error: unknown, isNetworkFailure = false): Error {
     if (error instanceof ResponseError) {
       this.responseError = error;
       if (this.isShowLogsFetch)
@@ -231,7 +278,10 @@ export class FetchCustom {
 
     // Network failures (connection refused, DNS errors, etc.) surface from
     // Node's fetch implementation as a plain TypeError, not a DOMException.
-    if (error instanceof TypeError) {
+    if (
+      error instanceof TypeError &&
+      (isNetworkFailure || isNativeNetworkError(error))
+    ) {
       this.isNetworkError = true;
       this.response = new Response(JSON.stringify({ error: error.message }), {
         status: 599,
@@ -247,10 +297,11 @@ export class FetchCustom {
       return this.responseError;
     }
 
-    // Anything else (e.g. a guard in our own pre-fetch body handling
-    // throwing, such as stripDangerousKeys' depth limit) is a request
-    // problem, not a network/HTTP outcome, but still needs to surface
-    // through responseError like every other failure path here.
+    // Anything else (an invalid URL, an interceptor that throws, the depth
+    // limit of stripDangerousKeys...) is a request problem, not a network/HTTP
+    // outcome, but still needs to surface through responseError like every
+    // other failure path here.
+    this.isRequestError = true;
     const unknownError =
       error instanceof Error ? error : new Error(String(error));
     this.response = new Response(
@@ -268,6 +319,8 @@ export class FetchCustom {
   }
 
   private defaultRetryOn(): boolean {
+    // Repeating a request that is itself wrong would fail the same way.
+    if (this.isRequestError) return false;
     if (this.isNetworkError || this.isTimeoutError) return true;
     if (this.response && this.response.status >= 500) return true;
     return false;
@@ -285,15 +338,19 @@ export class FetchCustom {
   ): Promise<FetchCustom> {
     const start = new Date();
     const totalAttempts = Math.max(1, this.retryOptions?.attempts ?? 1);
-    const callerSignal =
-      init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const callerSignal = effectiveSignal(input, init);
 
     try {
       for (let attempt = 0; attempt < totalAttempts; attempt++) {
         // Don't let a failed attempt leak its error state into the next one.
         this.resetState();
+        const isLastAttempt = attempt === totalAttempts - 1;
+        let isNetworkFailure = false;
         try {
-          let requestInput: RequestInfo = input;
+          // The body of a Request can only be sent once, so keep the original
+          // for later attempts.
+          let requestInput: RequestInfo =
+            input instanceof Request && !isLastAttempt ? input.clone() : input;
           let initOptions = init;
 
           if (this.interceptorsOptions?.request) {
@@ -330,7 +387,7 @@ export class FetchCustom {
             initOptions = {
               ...initOptions,
               signal: combineSignals([
-                initOptions?.signal,
+                effectiveSignal(requestInput, initOptions),
                 AbortSignal.timeout(this.timeoutMs),
               ]),
             };
@@ -343,7 +400,13 @@ export class FetchCustom {
             };
           }
 
-          let res = await fetch(requestInput, initOptions as RequestInit);
+          let res: Response;
+          try {
+            res = await fetch(requestInput, initOptions as RequestInit);
+          } catch (error) {
+            isNetworkFailure = isValidRequest(requestInput, initOptions);
+            throw error;
+          }
 
           if (this.interceptorsOptions?.response) {
             res = await this.interceptorsOptions.response(res);
@@ -358,10 +421,12 @@ export class FetchCustom {
           }
           return this;
         } catch (error) {
-          const handledError = this.handleFetchError(error);
-          const isLastAttempt = attempt === totalAttempts - 1;
+          const handledError = this.handleFetchError(error, isNetworkFailure);
           // Once the caller's signal has aborted no further attempt can succeed.
           if (isLastAttempt || callerSignal?.aborted) return this;
+          // A stream can't be sent twice: keep the real error instead of
+          // hiding it behind a "body already used" one.
+          if (init?.body instanceof ReadableStream) return this;
 
           const shouldRetry = this.retryOptions?.retryOn
             ? this.retryOptions.retryOn(handledError, this.response)

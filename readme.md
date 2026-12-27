@@ -30,8 +30,10 @@ npm i fetchcustom-vsm
 ### Import and Setup
 
 ```typescript
-import { FetchCustom } from './fetchcustom-vsm';
+import { FetchCustom } from 'fetchcustom-vsm';
 ```
+
+> **Concurrent requests:** an instance keeps the state of its last request (`response`, `isTimeoutError`, `showResponseErrorClass()`...). Don't run several requests at the same time on one instance, or their responses will get mixed up: create one `FetchCustom` per concurrent request.
 
 ### Example Request
 
@@ -114,7 +116,7 @@ if (fetcher.isTimeoutError) {
 
 ### Retry
 
-Pass a `retry` option to retry failed requests. By default, a request is retried when it fails with a network error, a timeout, or a `5xx` response.
+Pass a `retry` option to retry failed requests. By default, a request is retried when it fails with a network error, a timeout, or a `5xx` response, whatever its method: use `retryOn` if repeating a `POST` is not safe for your API. Invalid requests (such as a malformed URL) and errors thrown by an interceptor are not retried by default. Retrying stops when the `signal` you passed aborts, and a `ReadableStream` body is never retried because it can only be read once.
 
 ```typescript
 const fetcher = new FetchCustom({
@@ -204,9 +206,9 @@ const keepAliveAgent = new Agent({
   connections: 50,
 });
 
-// Create the Agent once and reuse this same FetchCustom instance for every
-// call — a fresh Agent per call would create a new connection pool every
-// time, defeating keep-alive instead of tuning it.
+// Create the Agent once and share it between FetchCustom instances — a fresh
+// Agent per call would create a new connection pool every time, defeating
+// keep-alive instead of tuning it.
 const fetcher = new FetchCustom({ dispatcher: keepAliveAgent });
 await fetcher.fetchCustom('https://api.example.com/data');
 ```
@@ -215,7 +217,17 @@ You can also override it for a single call by passing `dispatcher` directly to `
 
 ## Error Handling
 
-If the fetch request returns a non-OK status (HTTP status code outside the 2xx range), the library throws a \`ResponseError\` with details such as \`statusText\` and \`statusCode\`.
+If the fetch request returns a non-OK status (HTTP status code outside the 2xx range), `fetchCustom` does not throw: it stores a `ResponseError` on the instance, with details such as `status`, `statusText`, `url` and `headers`. Network errors, timeouts and invalid requests are reported the same way.
+
+```typescript
+await fetcher.fetchCustom('https://api.example.com/data');
+const error = fetcher.showResponseErrorClass();
+if (error) {
+  console.error(error.status, error.statusText);
+  // The body of the error response can still be read
+  const { data } = await fetcher.toJson();
+}
+```
 
 ### 🌐 Important Links
 

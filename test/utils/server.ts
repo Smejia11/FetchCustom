@@ -8,6 +8,7 @@ export default class TestServer extends EventEmitter.EventEmitter {
   nextResponseHandler: any;
   failuresBeforeSuccess: number = 0;
   requestCount: number = 0;
+  receivedBodies: string[] = [];
   constructor(hostname: string) {
     super();
     this.server = http.createServer(this.router.bind(this));
@@ -107,6 +108,19 @@ export default class TestServer extends EventEmitter.EventEmitter {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ test: 'ok' }));
+    }
+
+    if (p === '/flaky-echo') {
+      let raw = '';
+      request.on('data', (chunk: Buffer) => {
+        raw += chunk;
+      });
+      request.on('end', () => {
+        this.receivedBodies.push(raw);
+        res.statusCode = this.failuresBeforeSuccess-- > 0 ? 500 : 200;
+        res.end(raw);
+      });
+      return;
     }
 
     if (p === '/always-fails') {

@@ -9,6 +9,7 @@ describe('FetchCustom', () => {
   beforeEach(async () => {
     await local.start();
     local.requestCount = 0;
+    local.receivedBodies = [];
     base = `http://${local.hostname}:${local.port}/`;
   });
 
@@ -409,5 +410,127 @@ describe('FetchCustom', () => {
     const { data, error } = await instance.toJson();
     expect(data).toBeUndefined();
     expect(error).toBeInstanceOf(SyntaxError);
+  });
+
+  it('should honor the signal of a Request when a timeout is configured', async () => {
+    const instance = new FetchCustom({ isShowLogsFetch: false, timeout: 3000 });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+    await instance.fetchCustom(
+      new Request(`${base}json-type-time-out`, { signal: controller.signal }),
+    );
+    expect(instance.isAbortError).equal(true);
+    expect(instance.fetchTimeMs).toBeLessThan(1500);
+  });
+
+  describe('retrying a request with a one-shot body', () => {
+    it('should send the body of a Request on every attempt', async () => {
+      local.failuresBeforeSuccess = 2;
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        retry: { attempts: 3, delayMs: 1 },
+      });
+      await instance.fetchCustom(
+        new Request(`${base}flaky-echo`, { method: 'POST', body: 'hello' }),
+      );
+      expect(local.requestCount).toEqual(3);
+      expect(local.receivedBodies).toEqual(['hello', 'hello', 'hello']);
+      expect(instance.response?.status).toEqual(200);
+    });
+
+    it('should report the real error when the body is a stream', async () => {
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        retry: { attempts: 3, delayMs: 1 },
+      });
+      const init = {
+        method: 'POST',
+        body: new Blob(['hello']).stream(),
+        duplex: 'half',
+      };
+      await instance.fetchCustom(`${base}always-fails`, init);
+      expect(instance.showResponseErrorClass()?.status).toEqual(503);
+      expect(local.requestCount).toEqual(1);
+    });
+  });
+
+  describe('request errors versus network errors', () => {
+    const retry = { attempts: 3, delayMs: 1 };
+
+    it.each([
+      ['a malformed URL', 'not a url', undefined],
+      ['an invalid header', undefined, { headers: { 'bad header': 'x' } }],
+      ['a GET with a body', undefined, { body: 'x' }],
+    ])('should not retry %s', async (_name, url, init) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const instance = new FetchCustom({ isShowLogsFetch: false, retry });
+      await instance.fetchCustom(url ?? `${base}json-type`, init);
+      const calls = fetchSpy.mock.calls.length;
+      fetchSpy.mockRestore();
+      expect(calls).toEqual(1);
+      expect(instance.isNetworkError).equal(false);
+      expect(instance.response?.statusText).toEqual('RequestError');
+    });
+
+    it('should not retry when an interceptor throws', async () => {
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        retry,
+        interceptors: {
+          response: () => {
+            throw new TypeError('bug in the interceptor');
+          },
+        },
+      });
+      await instance.fetchCustom(`${base}json-type`);
+      expect(local.requestCount).toEqual(1);
+      expect(instance.isNetworkError).equal(false);
+      expect(instance.showResponseErrorClass()?.message).toEqual(
+        'bug in the interceptor',
+      );
+    });
+
+    it('should still retry when the connection is refused', async () => {
+      const url = `${base}json-type`;
+      await local.stop();
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const instance = new FetchCustom({ isShowLogsFetch: false, retry });
+      await instance.fetchCustom(url, { method: 'POST', body: { a: 1 } });
+      const calls = fetchSpy.mock.calls.length;
+      fetchSpy.mockRestore();
+      await local.start();
+      expect(calls).toEqual(3);
+      expect(instance.isNetworkError).equal(true);
+      expect(instance.response?.status).toEqual(599);
+    });
+
+    it('should treat a failed fetch inside an interceptor as a network error', async () => {
+      const interceptor = vi.fn(async () => {
+        await fetch('http://localhost:1/');
+        return { input: base };
+      });
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        retry,
+        interceptors: { request: interceptor },
+      });
+      await instance.fetchCustom(`${base}json-type`);
+      expect(instance.isNetworkError).equal(true);
+      expect(interceptor).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('should not print an unread body as "{}" in the error text', async () => {
+    const instance = new FetchCustom({ isShowLogsFetch: false });
+    await instance.fetchCustom(`${base}json-type-400-status`);
+    const text = instance.showResponseErrorClassToString();
+    expect(text).toContain('Status: 400');
+    expect(text).not.toContain('Body:');
+    // The body is still there for the caller to read.
+    expect((await instance.toJson()).data).toEqual({ test: 'json' });
+
+    const error = instance.showResponseErrorClass()!;
+    error.body = { reason: 'bad' };
+    expect(error.toStringResponseError()).toContain('Body: {"reason":"bad"}');
   });
 });
