@@ -261,7 +261,13 @@ Commit your changes (git commit -m 'Add some AmazingFeature')
 
 Push to the branch (git push origin feature/AmazingFeature)
 
+If your change affects the published package, describe it with `pnpm changeset`
+
 Open a Pull Request
+
+### 🚀 Releasing
+
+Releases are published to npm by the `Release` workflow. When a PR with changesets is merged into `master`, it opens a "Version Packages" PR with the new version and changelog. Merging that PR publishes the package.
 
 ## License
 
