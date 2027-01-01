@@ -236,8 +236,49 @@ function isRetryableByDefault(outcome: FetchOutcome, method: string): boolean {
     outcome.isNetworkError === true ||
     outcome.domException?.name === 'NetworkError' ||
     outcome.domException?.name === 'TimeoutError' ||
+    outcome.response.status === 429 ||
     outcome.response.status >= 500
   );
+}
+
+const DEFAULT_MAX_RETRY_AFTER_MS = 60_000;
+// Longer timers overflow and fire at once.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * How long a 429 or 503 response asks to wait, in milliseconds. `Retry-After`
+ * holds either a number of seconds or an HTTP date.
+ */
+function retryAfterMs(response: Response): number | undefined {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  const value = response.headers.get('Retry-After')?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+/** The configured wait before the next attempt, without `Retry-After`. */
+function backoffMs(retry: RetryOptions, attemptIndex: number): number {
+  const base = retry.delayMs ?? 300;
+  const delay =
+    retry.backoff === 'exponential' ? base * 2 ** attemptIndex : base;
+  return retry.jitter ? delay * (0.5 + Math.random() / 2) : delay;
+}
+
+/**
+ * The wait before the next attempt, or `undefined` when the server asks to
+ * wait longer than allowed: retrying earlier would only be rejected again.
+ */
+function retryDelayMs(
+  retry: RetryOptions,
+  attemptIndex: number,
+  response: Response,
+): number | undefined {
+  const requested = retryAfterMs(response) ?? 0;
+  const max = retry.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS;
+  if (requested > Math.min(max, MAX_TIMER_MS)) return undefined;
+  return Math.max(requested, backoffMs(retry, attemptIndex));
 }
 
 /**
@@ -277,12 +318,6 @@ export class FetchCustom {
         `DOMException: [${domException.name}] ${domException.message}`,
       );
     console.error('RESPONSE_FETCH_ERR', outcome.responseError);
-  }
-
-  private getRetryDelay(retry: RetryOptions, attemptIndex: number): number {
-    const base = retry.delayMs ?? 300;
-    if (retry.backoff === 'exponential') return base * 2 ** attemptIndex;
-    return base;
   }
 
   async fetchCustom(
@@ -400,10 +435,14 @@ export class FetchCustom {
           : isRetryableByDefault(outcome, method);
         if (!shouldRetry) return outcome;
 
-        await sleep(
-          this.getRetryDelay(this.retryOptions!, attempt),
-          callerSignal,
+        const delay = retryDelayMs(
+          this.retryOptions!,
+          attempt,
+          outcome.response,
         );
+        if (delay === undefined) return outcome;
+
+        await sleep(delay, callerSignal);
         if (callerSignal?.aborted) {
           const aborted = failedOutcome(callerSignal.reason);
           this.logFailure(aborted);

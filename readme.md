@@ -123,7 +123,7 @@ if (response.isTimeoutError) {
 
 ### Retry
 
-Pass a `retry` option to retry failed requests. By default, a request is retried when it fails with a network error, a timeout, or a `5xx` response, but only if its method is idempotent (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`, `TRACE`): a `POST` or `PATCH` may have been applied before it failed, so repeating it could duplicate it. Use `retryOn` to choose yourself; it applies to every method. Invalid requests (such as a malformed URL) and errors thrown by an interceptor are not retried by default. Retrying stops when the `signal` you passed aborts, and a `ReadableStream` body is never retried because it can only be read once.
+Pass a `retry` option to retry failed requests. By default, a request is retried when it fails with a network error, a timeout, a `429`, or a `5xx` response, but only if its method is idempotent (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`, `TRACE`): a `POST` or `PATCH` may have been applied before it failed, so repeating it could duplicate it. Use `retryOn` to choose yourself; it applies to every method. Invalid requests (such as a malformed URL) and errors thrown by an interceptor are not retried by default. Retrying stops when the `signal` you passed aborts, and a `ReadableStream` body is never retried because it can only be read once.
 
 ```typescript
 const fetcher = new FetchCustom({
@@ -131,12 +131,18 @@ const fetcher = new FetchCustom({
     attempts: 3, // total attempts, including the first one
     delayMs: 300, // base delay between attempts
     backoff: 'exponential', // 'fixed' (default) or 'exponential'
+    jitter: true, // optional: randomize each wait between 50% and 100%
+    maxRetryAfterMs: 60_000, // longest `Retry-After` to wait for (default)
     // Optional: override which failures are retried
-    retryOn: (error, response) => response.status === 429,
+    retryOn: (error, response) => response.status === 503,
   },
 });
 await fetcher.fetchCustom('https://api.example.com/data');
 ```
+
+When a `429` or `503` response carries a `Retry-After` header, in seconds or as a date, the next attempt waits at least that long, also when `retryOn` decides the retries. If it asks for more than `maxRetryAfterMs`, the response is returned at once: retrying earlier would only be rejected again. The `signal` you pass cancels the wait; `timeout` applies to each attempt and doesn't count it.
+
+Use `jitter` when many clients may fail at the same time, so that they don't all retry at once.
 
 ### Logging
 
