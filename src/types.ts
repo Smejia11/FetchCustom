@@ -27,7 +27,12 @@ export interface RetryOptions {
   attempts: number;
   delayMs?: number;
   backoff?: 'fixed' | 'exponential';
-  retryOn?: (error: Error | null, response: Response | null) => boolean;
+  /**
+   * Decides whether to retry a failure. By default network errors, timeouts
+   * and 5xx responses are retried, but only for idempotent methods: not for
+   * POST or PATCH.
+   */
+  retryOn?: (error: Error, response: Response) => boolean;
 }
 
 export type RequestInterceptor = (
@@ -47,6 +52,7 @@ export interface Interceptors {
 }
 
 export interface FetchCustomOptions {
+  /** Log every request's duration and errors to the console. Off by default. */
   isShowLogsFetch?: boolean;
   timeout?: number;
   retry?: RetryOptions;

@@ -1,4 +1,4 @@
-import { FetchCustom } from '../src/FetchCustom';
+import { FetchCustom, FetchResult } from '../src/index';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import TestServer from './utils/server';
 
@@ -20,10 +20,10 @@ describe('FetchCustom', () => {
   it('should make a successful request', async () => {
     const url = `${base}json-type`;
     const instance = new FetchCustom();
-    await instance.fetchCustom(url);
-    expect(instance).to.be.an.instanceof(FetchCustom);
-    expect(instance.response).to.be.an.instanceof(Response);
-    const { data } = await instance.toJson();
+    const result = await instance.fetchCustom(url);
+    expect(result).to.be.an.instanceof(FetchResult);
+    expect(result.response).to.be.an.instanceof(Response);
+    const { data } = await result.toJson();
     expect(data).toEqual({
       test: 'json',
     });
@@ -32,10 +32,10 @@ describe('FetchCustom', () => {
   it('should make a successful request 400', async () => {
     const url = `${base}json-type-400-status`;
     const instance = new FetchCustom();
-    await instance.fetchCustom(url);
-    expect(instance).to.be.an.instanceof(FetchCustom);
-    expect(instance.response).to.be.an.instanceof(Response);
-    const { data } = await instance.toJson();
+    const result = await instance.fetchCustom(url);
+    expect(result).to.be.an.instanceof(FetchResult);
+    expect(result.response).to.be.an.instanceof(Response);
+    const { data } = await result.toJson();
     expect(data).toEqual({
       test: 'json',
     });
@@ -44,61 +44,58 @@ describe('FetchCustom', () => {
   it('should make a successful request validate isShowResponseErrorClass', async () => {
     const url = `${base}json-type-400-status`;
     const instance = new FetchCustom();
-    await instance.fetchCustom(url);
-    expect(instance).to.be.an.instanceof(FetchCustom);
-    expect(instance.response).to.be.an.instanceof(Response);
-    console.log('isShowResponseErrorClass', instance.showResponseErrorClass());
-    expect(instance.showResponseErrorClass).to.be.an.instanceOf(Function);
+    const result = await instance.fetchCustom(url);
+    expect(result).to.be.an.instanceof(FetchResult);
+    expect(result.response).to.be.an.instanceof(Response);
+    expect(result.showResponseErrorClass()?.status).toEqual(400);
   });
 
   it('should make a successful request validate isShowResponseErrorClassToString', async () => {
     const url = `${base}json-type-400-status`;
     const instance = new FetchCustom();
-    await instance.fetchCustom(url);
-    expect(instance).to.be.an.instanceof(FetchCustom);
-    expect(instance.response).to.be.an.instanceof(Response);
-    console.log(
-      'isShowResponseErrorClass',
-      instance.showResponseErrorClassToString(),
-    );
-    expect(instance.showResponseErrorClassToString).is.string;
+    const result = await instance.fetchCustom(url);
+    expect(result).to.be.an.instanceof(FetchResult);
+    expect(result.response).to.be.an.instanceof(Response);
+    expect(result.showResponseErrorClassToString()).toContain('Status: 400');
   });
 
   it('should make a successful request validate options isShowLogsFetch', async () => {
     const url = `${base}json-type-400-status`;
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(url);
-    expect(instance).to.be.an.instanceof(FetchCustom);
-    expect(instance.response).to.be.an.instanceof(Response);
+    const result = await instance.fetchCustom(url);
+    expect(result).to.be.an.instanceof(FetchResult);
+    expect(result.response).to.be.an.instanceof(Response);
     expect(instance._isShowLogsFetch).equal(false);
   });
 
   it('should timeOut', async () => {
     const url = `${base}json-type-time-out`;
     const instance = new FetchCustom();
-    await instance.fetchCustom(url, { signal: AbortSignal.timeout(50) });
-    const res = await instance.toJson();
+    const result = await instance.fetchCustom(url, {
+      signal: AbortSignal.timeout(50),
+    });
+    const res = await result.toJson();
     expect(res.data).exist;
-    expect(instance.isTimeoutError).equal(true);
+    expect(result.isTimeoutError).equal(true);
   });
 
   it('should timeOut using the constructor timeout option', async () => {
     const url = `${base}json-type-time-out`;
     const instance = new FetchCustom({ timeout: 50, isShowLogsFetch: false });
-    await instance.fetchCustom(url);
-    expect(instance.isTimeoutError).equal(true);
+    const result = await instance.fetchCustom(url);
+    expect(result.isTimeoutError).equal(true);
   });
 
   it('should reset error flags between calls on the same instance', async () => {
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(`${base}json-type-time-out`, {
+    const result = await instance.fetchCustom(`${base}json-type-time-out`, {
       signal: AbortSignal.timeout(50),
     });
-    expect(instance.isTimeoutError).equal(true);
+    expect(result.isTimeoutError).equal(true);
 
-    await instance.fetchCustom(`${base}json-type`);
-    expect(instance.isTimeoutError).equal(false);
-    expect(instance.showResponseErrorClass()).toBeUndefined();
+    const second = await instance.fetchCustom(`${base}json-type`);
+    expect(second.isTimeoutError).equal(false);
+    expect(second.showResponseErrorClass()).toBeUndefined();
   });
 
   it('should retry on 5xx responses until it succeeds', async () => {
@@ -108,11 +105,11 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       retry: { attempts: 3, delayMs: 1 },
     });
-    await instance.fetchCustom(url);
-    const { data } = await instance.toJson();
+    const result = await instance.fetchCustom(url);
+    const { data } = await result.toJson();
     expect(data).toEqual({ test: 'ok' });
     expect(local.requestCount).toEqual(3);
-    expect(instance.showResponseErrorClass()).toBeUndefined();
+    expect(result.showResponseErrorClass()).toBeUndefined();
   });
 
   it('should stop retrying after exhausting attempts', async () => {
@@ -121,8 +118,8 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       retry: { attempts: 3, delayMs: 1 },
     });
-    await instance.fetchCustom(url);
-    expect(instance.showResponseErrorClass()?.status).toEqual(503);
+    const result = await instance.fetchCustom(url);
+    expect(result.showResponseErrorClass()?.status).toEqual(503);
   });
 
   it('should run request and response interceptors', async () => {
@@ -144,9 +141,9 @@ describe('FetchCustom', () => {
         },
       },
     });
-    await instance.fetchCustom(url);
+    const result = await instance.fetchCustom(url);
     expect(seen).toEqual(['request', 'response']);
-    expect(instance.response?.ok).equal(true);
+    expect(result.response?.ok).equal(true);
   });
 
   it('should serialize the body with fast-json-stringify when bodySchema is provided', async () => {
@@ -160,12 +157,12 @@ describe('FetchCustom', () => {
       },
     };
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(url, {
+    const result = await instance.fetchCustom(url, {
       method: 'POST',
       body: { name: 'Ada', age: 30 },
       bodySchema,
     });
-    const { data } = await instance.toJson<{ receivedBody: string }>();
+    const { data } = await result.toJson<{ receivedBody: string }>();
     expect(JSON.parse(data!.receivedBody)).toEqual({ name: 'Ada', age: 30 });
   });
 
@@ -175,11 +172,11 @@ describe('FetchCustom', () => {
       '{"name":"Ada","__proto__":{"polluted":true},"nested":{"prototype":{"x":1},"safe":"ok"}}',
     );
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(url, {
+    const result = await instance.fetchCustom(url, {
       method: 'POST',
       body: body,
     });
-    const { data } = await instance.toJson<{ receivedBody: string }>();
+    const { data } = await result.toJson<{ receivedBody: string }>();
     expect(data!.receivedBody).toContain('__proto__');
     expect(data!.receivedBody).toContain('prototype');
   });
@@ -193,11 +190,11 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       stripDangerousKeys: true,
     });
-    await instance.fetchCustom(url, {
+    const result = await instance.fetchCustom(url, {
       method: 'POST',
       body: body,
     });
-    const { data } = await instance.toJson<{ receivedBody: string }>();
+    const { data } = await result.toJson<{ receivedBody: string }>();
     expect(data!.receivedBody).not.toContain('__proto__');
     expect(data!.receivedBody).not.toContain('prototype');
     expect(JSON.parse(data!.receivedBody)).toEqual({
@@ -216,11 +213,11 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       stripDangerousKeys: true,
     });
-    await instance.fetchCustom(url, {
+    const result = await instance.fetchCustom(url, {
       method: 'POST',
       body: deeplyNested,
     });
-    expect(instance.showResponseErrorClass()?.message).toContain('max depth');
+    expect(result.showResponseErrorClass()?.message).toContain('max depth');
   });
 
   it('should reject a circular body instead of recursing forever', async () => {
@@ -231,11 +228,11 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       stripDangerousKeys: true,
     });
-    await instance.fetchCustom(url, {
+    const result = await instance.fetchCustom(url, {
       method: 'POST',
       body: circular,
     });
-    expect(instance.showResponseErrorClass()?.message).toContain('max depth');
+    expect(result.showResponseErrorClass()?.message).toContain('max depth');
   });
 
   it('should forward a default dispatcher from the constructor to fetch', async () => {
@@ -243,7 +240,7 @@ describe('FetchCustom', () => {
     const dispatcher = { name: 'fake-dispatcher' };
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const instance = new FetchCustom({ isShowLogsFetch: false, dispatcher });
-    await instance.fetchCustom(url);
+    const result = await instance.fetchCustom(url);
     expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({ dispatcher });
     fetchSpy.mockRestore();
   });
@@ -257,7 +254,9 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       dispatcher: defaultDispatcher,
     });
-    await instance.fetchCustom(url, { dispatcher: callDispatcher });
+    const result = await instance.fetchCustom(url, {
+      dispatcher: callDispatcher,
+    });
     expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({
       dispatcher: callDispatcher,
     });
@@ -272,12 +271,12 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       retry: { attempts: 2, delayMs: 1 },
     });
-    await instance.fetchCustom(`${base}json-type`);
+    const result = await instance.fetchCustom(`${base}json-type`);
     fetchSpy.mockRestore();
-    expect(instance.response?.status).toEqual(200);
-    expect(instance.isTimeoutError).equal(false);
-    expect(instance.domException).toBeUndefined();
-    expect(instance.showResponseErrorClass()).toBeUndefined();
+    expect(result.response?.status).toEqual(200);
+    expect(result.isTimeoutError).equal(false);
+    expect(result.domException).toBeUndefined();
+    expect(result.showResponseErrorClass()).toBeUndefined();
   });
 
   it('should stop waiting for the next retry when the signal aborts', async () => {
@@ -287,12 +286,12 @@ describe('FetchCustom', () => {
       retry: { attempts: 3, delayMs: 3000 },
     });
     setTimeout(() => controller.abort(), 100);
-    await instance.fetchCustom(`${base}always-fails`, {
+    const result = await instance.fetchCustom(`${base}always-fails`, {
       signal: controller.signal,
     });
-    expect(instance.fetchTimeMs).toBeLessThan(1500);
-    expect(instance.isAbortError).equal(true);
-    expect(instance.showResponseErrorClass()?.status).toEqual(408);
+    expect(result.fetchTimeMs).toBeLessThan(1500);
+    expect(result.isAbortError).equal(true);
+    expect(result.showResponseErrorClass()?.status).toEqual(408);
     expect(local.requestCount).toEqual(1);
   });
 
@@ -302,10 +301,10 @@ describe('FetchCustom', () => {
       isShowLogsFetch: false,
       retry: { attempts: 3, delayMs: 1, retryOn },
     });
-    await instance.fetchCustom(`${base}json-type-time-out`, {
+    const result = await instance.fetchCustom(`${base}json-type-time-out`, {
       signal: AbortSignal.timeout(50),
     });
-    expect(instance.isTimeoutError).equal(true);
+    expect(result.isTimeoutError).equal(true);
     expect(retryOn).not.toHaveBeenCalled();
   });
 
@@ -315,8 +314,8 @@ describe('FetchCustom', () => {
       timeout: 50,
       retry: { attempts: 2, delayMs: 1 },
     });
-    await instance.fetchCustom(`${base}json-type-time-out`);
-    expect(instance.isTimeoutError).equal(true);
+    const result = await instance.fetchCustom(`${base}json-type-time-out`);
+    expect(result.isTimeoutError).equal(true);
     expect(local.requestCount).toEqual(2);
   });
 
@@ -326,12 +325,12 @@ describe('FetchCustom', () => {
       input: string | Request = `${base}echo`,
     ) => {
       const instance = new FetchCustom({ isShowLogsFetch: false });
-      await instance.fetchCustom(input, {
+      const second = await instance.fetchCustom(input, {
         method: 'POST',
         body: { a: 1 },
         headers,
       });
-      const { data } = await instance.toJson<{
+      const { data } = await second.toJson<{
         headers: Record<string, string>;
       }>();
       return data!.headers;
@@ -370,8 +369,11 @@ describe('FetchCustom', () => {
         isShowLogsFetch: false,
         stripDangerousKeys,
       });
-      await instance.fetchCustom(`${base}echo`, { method: 'POST', body });
-      const { data } = await instance.toJson<{ receivedBody: string }>();
+      const result = await instance.fetchCustom(`${base}echo`, {
+        method: 'POST',
+        body,
+      });
+      const { data } = await result.toJson<{ receivedBody: string }>();
       return JSON.parse(data!.receivedBody);
     };
 
@@ -397,17 +399,17 @@ describe('FetchCustom', () => {
 
   it('should return falsy bodies as data instead of throwing', async () => {
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(`${base}json-false`);
-    expect(await instance.toJson()).toEqual({ data: false, error: undefined });
+    const result = await instance.fetchCustom(`${base}json-false`);
+    expect(await result.toJson()).toEqual({ data: false, error: undefined });
 
-    await instance.fetchCustom(`${base}empty`);
-    expect(await instance.toText()).toEqual({ data: '', error: undefined });
+    const second = await instance.fetchCustom(`${base}empty`);
+    expect(await second.toText()).toEqual({ data: '', error: undefined });
   });
 
   it('should return an error when the body is not valid JSON', async () => {
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(`${base}empty`);
-    const { data, error } = await instance.toJson();
+    const result = await instance.fetchCustom(`${base}empty`);
+    const { data, error } = await result.toJson();
     expect(data).toBeUndefined();
     expect(error).toBeInstanceOf(SyntaxError);
   });
@@ -416,11 +418,11 @@ describe('FetchCustom', () => {
     const instance = new FetchCustom({ isShowLogsFetch: false, timeout: 3000 });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 50);
-    await instance.fetchCustom(
+    const result = await instance.fetchCustom(
       new Request(`${base}json-type-time-out`, { signal: controller.signal }),
     );
-    expect(instance.isAbortError).equal(true);
-    expect(instance.fetchTimeMs).toBeLessThan(1500);
+    expect(result.isAbortError).equal(true);
+    expect(result.fetchTimeMs).toBeLessThan(1500);
   });
 
   describe('retrying a request with a one-shot body', () => {
@@ -430,12 +432,12 @@ describe('FetchCustom', () => {
         isShowLogsFetch: false,
         retry: { attempts: 3, delayMs: 1 },
       });
-      await instance.fetchCustom(
-        new Request(`${base}flaky-echo`, { method: 'POST', body: 'hello' }),
+      const result = await instance.fetchCustom(
+        new Request(`${base}flaky-echo`, { method: 'PUT', body: 'hello' }),
       );
       expect(local.requestCount).toEqual(3);
       expect(local.receivedBodies).toEqual(['hello', 'hello', 'hello']);
-      expect(instance.response?.status).toEqual(200);
+      expect(result.response?.status).toEqual(200);
     });
 
     it('should report the real error when the body is a stream', async () => {
@@ -448,8 +450,8 @@ describe('FetchCustom', () => {
         body: new Blob(['hello']).stream(),
         duplex: 'half',
       };
-      await instance.fetchCustom(`${base}always-fails`, init);
-      expect(instance.showResponseErrorClass()?.status).toEqual(503);
+      const result = await instance.fetchCustom(`${base}always-fails`, init);
+      expect(result.showResponseErrorClass()?.status).toEqual(503);
       expect(local.requestCount).toEqual(1);
     });
   });
@@ -464,12 +466,15 @@ describe('FetchCustom', () => {
     ])('should not retry %s', async (_name, url, init) => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch');
       const instance = new FetchCustom({ isShowLogsFetch: false, retry });
-      await instance.fetchCustom(url ?? `${base}json-type`, init);
+      const result = await instance.fetchCustom(
+        url ?? `${base}json-type`,
+        init,
+      );
       const calls = fetchSpy.mock.calls.length;
       fetchSpy.mockRestore();
       expect(calls).toEqual(1);
-      expect(instance.isNetworkError).equal(false);
-      expect(instance.response?.statusText).toEqual('RequestError');
+      expect(result.isNetworkError).equal(false);
+      expect(result.response?.statusText).toEqual('RequestError');
     });
 
     it('should not retry when an interceptor throws', async () => {
@@ -482,10 +487,10 @@ describe('FetchCustom', () => {
           },
         },
       });
-      await instance.fetchCustom(`${base}json-type`);
+      const result = await instance.fetchCustom(`${base}json-type`);
       expect(local.requestCount).toEqual(1);
-      expect(instance.isNetworkError).equal(false);
-      expect(instance.showResponseErrorClass()?.message).toEqual(
+      expect(result.isNetworkError).equal(false);
+      expect(result.showResponseErrorClass()?.message).toEqual(
         'bug in the interceptor',
       );
     });
@@ -495,13 +500,16 @@ describe('FetchCustom', () => {
       await local.stop();
       const fetchSpy = vi.spyOn(globalThis, 'fetch');
       const instance = new FetchCustom({ isShowLogsFetch: false, retry });
-      await instance.fetchCustom(url, { method: 'POST', body: { a: 1 } });
+      const result = await instance.fetchCustom(url, {
+        method: 'PUT',
+        body: { a: 1 },
+      });
       const calls = fetchSpy.mock.calls.length;
       fetchSpy.mockRestore();
       await local.start();
       expect(calls).toEqual(3);
-      expect(instance.isNetworkError).equal(true);
-      expect(instance.response?.status).toEqual(599);
+      expect(result.isNetworkError).equal(true);
+      expect(result.response?.status).toEqual(599);
     });
 
     it('should treat a failed fetch inside an interceptor as a network error', async () => {
@@ -514,23 +522,117 @@ describe('FetchCustom', () => {
         retry,
         interceptors: { request: interceptor },
       });
-      await instance.fetchCustom(`${base}json-type`);
-      expect(instance.isNetworkError).equal(true);
+      const result = await instance.fetchCustom(`${base}json-type`);
+      expect(result.isNetworkError).equal(true);
       expect(interceptor).toHaveBeenCalledTimes(3);
     });
   });
 
   it('should not print an unread body as "{}" in the error text', async () => {
     const instance = new FetchCustom({ isShowLogsFetch: false });
-    await instance.fetchCustom(`${base}json-type-400-status`);
-    const text = instance.showResponseErrorClassToString();
+    const result = await instance.fetchCustom(`${base}json-type-400-status`);
+    const text = result.showResponseErrorClassToString();
     expect(text).toContain('Status: 400');
     expect(text).not.toContain('Body:');
     // The body is still there for the caller to read.
-    expect((await instance.toJson()).data).toEqual({ test: 'json' });
+    expect((await result.toJson()).data).toEqual({ test: 'json' });
 
-    const error = instance.showResponseErrorClass()!;
+    const error = result.showResponseErrorClass()!;
     error.body = { reason: 'bad' };
     expect(error.toStringResponseError()).toContain('Body: {"reason":"bad"}');
+  });
+
+  describe('independent results', () => {
+    it('should not mix up concurrent requests of one instance', async () => {
+      const { fetchCustom } = new FetchCustom();
+      const [ok, bad, empty] = await Promise.all([
+        fetchCustom(`${base}json-type`),
+        fetchCustom(`${base}json-type-400-status`),
+        fetchCustom(`${base}empty`),
+      ]);
+      expect(ok.response.status).toEqual(200);
+      expect(ok.showResponseErrorClass()).toBeUndefined();
+      expect((await ok.toJson()).data).toEqual({ test: 'json' });
+      expect(bad.response.status).toEqual(400);
+      expect(bad.showResponseErrorClass()?.status).toEqual(400);
+      expect((await empty.toText()).data).toEqual('');
+    });
+
+    it('should keep a result unchanged after later calls', async () => {
+      const fetcher = new FetchCustom({ timeout: 50 });
+      const timedOut = await fetcher.fetchCustom(`${base}json-type-time-out`);
+      const ok = await fetcher.fetchCustom(`${base}json-type`);
+      expect(timedOut.isTimeoutError).toEqual(true);
+      expect(timedOut.response.status).toEqual(408);
+      expect(ok.isTimeoutError).toEqual(false);
+    });
+  });
+
+  describe('default retries by method', () => {
+    const retry = { attempts: 3, delayMs: 1 };
+    const url = () => `${base}always-fails`;
+
+    it.each([
+      ['GET', 3],
+      ['PUT', 3],
+      ['delete', 3],
+      ['POST', 1],
+      ['PATCH', 1],
+      ['post', 1],
+    ])('should send a failing %s %i time(s)', async (method, times) => {
+      await new FetchCustom({ retry }).fetchCustom(url(), { method });
+      expect(local.requestCount).toEqual(times);
+    });
+
+    it('should use the method of a Request input', async () => {
+      const request = new Request(url(), { method: 'POST' });
+      await new FetchCustom({ retry }).fetchCustom(request);
+      expect(local.requestCount).toEqual(1);
+    });
+
+    it('should use the method set by an interceptor', async () => {
+      const fetcher = new FetchCustom({
+        retry,
+        interceptors: {
+          request: (input, init) => ({
+            input,
+            init: { ...init, method: 'POST' },
+          }),
+        },
+      });
+      await fetcher.fetchCustom(url());
+      expect(local.requestCount).toEqual(1);
+    });
+
+    it('should retry a POST when retryOn says so', async () => {
+      const fetcher = new FetchCustom({
+        retry: { ...retry, retryOn: (_error, res) => res?.status === 503 },
+      });
+      await fetcher.fetchCustom(url(), { method: 'POST' });
+      expect(local.requestCount).toEqual(3);
+    });
+
+    it.each([NaN, 0, -1])('should send once with attempts: %d', async (n) => {
+      await new FetchCustom({ retry: { attempts: n } }).fetchCustom(url());
+      expect(local.requestCount).toEqual(1);
+    });
+  });
+
+  it('should only log when asked to', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const url = `${base}json-type-400-status`;
+
+    await new FetchCustom().fetchCustom(url);
+    const silentCalls = log.mock.calls.length + error.mock.calls.length;
+    await new FetchCustom({ isShowLogsFetch: true }).fetchCustom(url);
+    const logCalls = log.mock.calls.length;
+    const errorCalls = error.mock.calls.length;
+    log.mockRestore();
+    error.mockRestore();
+
+    expect(silentCalls).toEqual(0);
+    expect(logCalls).toEqual(1);
+    expect(errorCalls).toEqual(1);
   });
 });
