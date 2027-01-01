@@ -28,8 +28,19 @@ export interface RetryOptions {
   delayMs?: number;
   backoff?: 'fixed' | 'exponential';
   /**
-   * Decides whether to retry a failure. By default network errors, timeouts
-   * and 5xx responses are retried, but only for idempotent methods: not for
+   * Randomly shorten each wait to between 50% and 100% of its value, so that
+   * many clients failing at once don't all retry at the same moment. Never
+   * goes below what `Retry-After` asks for. Off by default.
+   */
+  jitter?: boolean;
+  /**
+   * The longest `Retry-After` to wait for, 60000 by default. When a 429 or 503
+   * response asks for more, it is returned at once instead of being retried.
+   */
+  maxRetryAfterMs?: number;
+  /**
+   * Decides whether to retry a failure. By default network errors, timeouts,
+   * 429 and 5xx responses are retried, but only for idempotent methods: not for
    * POST or PATCH.
    */
   retryOn?: (error: Error, response: Response) => boolean;

@@ -1,4 +1,4 @@
-import { FetchCustom, FetchResult } from '../src/index';
+import { FetchCustom, FetchResult, type RetryOptions } from '../src/index';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import TestServer from './utils/server';
 
@@ -634,5 +634,121 @@ describe('FetchCustom', () => {
     expect(silentCalls).toEqual(0);
     expect(logCalls).toEqual(1);
     expect(errorCalls).toEqual(1);
+  });
+
+  describe('waiting before a retry', () => {
+    const now = new Date('2027-01-01T00:00:00Z');
+    let fetchMock: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now });
+      fetchMock = vi.spyOn(globalThis, 'fetch');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    // Fails once with the given response, then succeeds. Timers are fake, so
+    // `fetchTimeMs` is exactly the time waited.
+    const run = async (
+      status: number,
+      retryAfter: string | undefined,
+      retry: Partial<RetryOptions> = {},
+      init?: RequestInit,
+    ) => {
+      const headers = retryAfter ? { 'Retry-After': retryAfter } : undefined;
+      fetchMock
+        .mockResolvedValueOnce(new Response('', { status, headers }))
+        .mockResolvedValueOnce(new Response('ok'));
+      const pending = new FetchCustom({
+        retry: { attempts: 2, delayMs: 100, ...retry },
+      }).fetchCustom('http://localhost/', init);
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      return {
+        status: result.response.status,
+        waited: result.fetchTimeMs,
+        calls: fetchMock.mock.calls.length,
+      };
+    };
+
+    it.each([
+      ['seconds on a 429', 429, '2', 2000],
+      ['seconds on a 503', 503, '2', 2000],
+      ['an HTTP date', 429, 'Fri, 01 Jan 2027 00:00:05 GMT', 5000],
+      ['a date in the past', 429, 'Thu, 31 Dec 2026 23:59:00 GMT', 100],
+      ['less than delayMs', 429, '0', 100],
+      ['no header', 429, undefined, 100],
+      ['an invalid header', 429, 'soon', 100],
+      ['a 500, where it has no meaning', 500, '2', 100],
+    ])('should handle %s', async (_name, status, retryAfter, waited) => {
+      expect(await run(status, retryAfter)).toEqual({
+        status: 200,
+        waited,
+        calls: 2,
+      });
+    });
+
+    it('should give up at once when asked to wait too long', async () => {
+      expect(await run(429, '61')).toEqual({
+        status: 429,
+        waited: 0,
+        calls: 1,
+      });
+    });
+
+    it('should let maxRetryAfterMs change the limit', async () => {
+      expect(await run(429, '61', { maxRetryAfterMs: 90_000 })).toMatchObject({
+        status: 200,
+        waited: 61_000,
+      });
+    });
+
+    it('should never overflow the timer', async () => {
+      expect(
+        await run(429, '99999999', { maxRetryAfterMs: Infinity }),
+      ).toMatchObject({ status: 429, calls: 1 });
+    });
+
+    it('should not retry a POST on a 429 by default', async () => {
+      expect(await run(429, '1', undefined, { method: 'POST' })).toMatchObject({
+        status: 429,
+        calls: 1,
+      });
+    });
+
+    it('should honor Retry-After when retryOn retries a POST', async () => {
+      const retryOn = (_error: Error, res: Response) => res.status === 429;
+      expect(
+        await run(429, '1', { retryOn }, { method: 'POST' }),
+      ).toMatchObject({ status: 200, waited: 1000 });
+    });
+
+    it.each([
+      [0, 50],
+      [0.5, 75],
+    ])('should apply jitter (random %d)', async (random, waited) => {
+      vi.spyOn(Math, 'random').mockReturnValue(random);
+      expect(await run(500, undefined, { jitter: true })).toMatchObject({
+        waited,
+      });
+    });
+
+    it('should never wait less than Retry-After with jitter', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      expect(
+        await run(429, '1', { jitter: true, delayMs: 1200 }),
+      ).toMatchObject({ waited: 1000 });
+    });
+
+    it('should stop waiting for Retry-After when the signal aborts', async () => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 300);
+      expect(
+        await run(429, '30', undefined, { signal: controller.signal }),
+      ).toEqual({ status: 408, waited: 300, calls: 1 });
+    });
   });
 });
