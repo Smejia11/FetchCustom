@@ -1,4 +1,3 @@
-import build from 'fast-json-stringify';
 import { FetchResult, type FetchOutcome } from './FetchResult.js';
 import { ResponseError } from './ResponseError.js';
 import type {
@@ -25,11 +24,24 @@ function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
 
 const compiledStringifiers = new WeakMap<object, (data: unknown) => string>();
 
-function stringifyBody(body: unknown, schema?: object): string {
+/** Loaded on demand because `fast-json-stringify` is an optional dependency. */
+async function loadFastJsonStringify() {
+  try {
+    return (await import('fast-json-stringify')).default;
+  } catch (cause) {
+    throw new Error(
+      'bodySchema needs the optional package fast-json-stringify: install it with "npm i fast-json-stringify"',
+      { cause },
+    );
+  }
+}
+
+async function stringifyBody(body: unknown, schema?: object): Promise<string> {
   if (!schema) return JSON.stringify(body);
 
   let stringify = compiledStringifiers.get(schema);
   if (!stringify) {
+    const build = await loadFastJsonStringify();
     stringify = build(schema as Parameters<typeof build>[0]);
     compiledStringifiers.set(schema, stringify);
   }
@@ -379,7 +391,7 @@ export class FetchCustom {
               : initOptions.body;
             initOptions = {
               ...rest,
-              body: stringifyBody(bodyToSerialize, bodySchema),
+              body: await stringifyBody(bodyToSerialize, bodySchema),
               headers: withJsonContentType(requestInput, initOptions),
             };
           }

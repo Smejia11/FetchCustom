@@ -55,21 +55,32 @@ export class FetchResult {
     return this.responseError?.toStringResponseError();
   }
 
+  /**
+   * Parses the response as JSON. Like `toText` and `toBlob`, it returns the
+   * failure as `error` when the request failed, without reading the body: use
+   * `response` directly to read what the server sent with the error.
+   */
   async toJson<T>() {
-    return this.read<T>(this.response.json());
+    return this.read<T>(() => this.response.json());
   }
 
   async toText<T = string>() {
-    return this.read<T>(this.response.text());
+    return this.read<T>(() => this.response.text());
   }
 
   async toBlob<T = Blob>() {
-    return this.read<T>(this.response.blob());
+    return this.read<T>(() => this.response.blob());
   }
 
-  private async read<T>(body: Promise<unknown>) {
-    const [error, data] = await result<T>(body as Promise<T>);
-    if (error !== null) return { error, data: undefined };
+  private async read<T>(
+    readBody: () => Promise<unknown>,
+  ): Promise<
+    { data: T; error: undefined } | { data: undefined; error: Error }
+  > {
+    if (this.responseError)
+      return { data: undefined, error: this.responseError };
+    const [error, data] = await result<T>(readBody() as Promise<T>);
+    if (error !== null) return { data: undefined, error };
     return { data: data as T, error: undefined };
   }
 }

@@ -12,6 +12,7 @@ export interface FetchCustomRequestInit extends Omit<RequestInit, 'body'> {
    * When provided, the body is serialized with a compiled fast-json-stringify
    * function instead of the native `JSON.stringify`. Pass the same schema
    * object reference across calls so the compiled serializer gets cached.
+   * Requires installing the optional package `fast-json-stringify`.
    */
   bodySchema?: object;
   /**

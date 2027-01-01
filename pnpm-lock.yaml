@@ -7,10 +7,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      fast-json-stringify:
-        specifier: ^7.4.2
-        version: 7.4.2
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: ^0.16.4
@@ -21,6 +17,9 @@ importers:
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
+      fast-json-stringify:
+        specifier: ^7.4.2
+        version: 7.4.2
       prettier:
         specifier: ^3.10.3
         version: 3.10.3

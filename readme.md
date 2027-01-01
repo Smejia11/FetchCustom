@@ -64,6 +64,8 @@ async function makeRequest() {
 makeRequest();
 ```
 
+`error` covers every way the call can fail: an HTTP error status, a network error, a timeout, an invalid request or a body that can't be parsed. If `error` is not set, `data` is the body of a successful response.
+
 #### `toJson<T>(): Promise<{ data: T | undefined; error: Error | undefined }>`
 
 This method parses the response as JSON and returns the data or error.
@@ -173,6 +175,12 @@ await fetcher.fetchCustom('https://api.example.com/data');
 
 ### Fast body serialization with `fast-json-stringify`
 
+This feature needs the optional package `fast-json-stringify`, which is not installed with `fetchcustom-vsm`:
+
+```bash
+npm i fast-json-stringify
+```
+
 By default, object/array bodies are serialized with the native `JSON.stringify`, which is fast enough for typical request payloads. If you serialize the same shape of body very frequently and want to shave off native serialization time, pass a `bodySchema` (a [`fast-json-stringify`](https://github.com/fastify/fast-json-stringify) JSON Schema) to compile and cache a dedicated serializer for it:
 
 ```typescript
@@ -241,14 +249,26 @@ const response = await fetcher.fetchCustom('https://api.example.com/data');
 const error = response.showResponseErrorClass();
 if (error) {
   console.error(error.status, error.statusText);
-  // The body of the error response can still be read
-  const { data } = await response.toJson();
+  // `toJson()` returns this same error. To read what the server sent with it,
+  // use the native response:
+  const details = await response.response.json();
 }
 ```
 
 ## Migrating from 4.x to 5.x
 
-The only breaking change is that Node.js 22 or later is required. The API is the same, so there is nothing to change in your code.
+- **Node.js 22 or later is required.**
+- **`toJson()`, `toText()` and `toBlob()` return the failure as `error` when the request failed.** Before, they returned the body of the error response as `data`, with no `error`. To read that body, use the native response:
+
+  ```typescript
+  const result = await fetcher.fetchCustom(url);
+  const { data, error } = await result.toJson();
+  if (error) {
+    const details = await result.response.json(); // what the server sent
+  }
+  ```
+
+- **`fast-json-stringify` is no longer installed for you.** If you use `bodySchema`, run `npm i fast-json-stringify`.
 
 ## Migrating from 3.x to 4.x
 
