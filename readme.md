@@ -2,7 +2,7 @@
 
 ## Introduction
 
-`FetchCustom` is a lightweight wrapper for the native `fetch` API in Node.js, providing additional functionality for handling HTTP requests and responses. It is designed to simplify the request process, especially when dealing with JSON, text, or blob data. This utility leverages the resolve pattern and requires **Node.js 18** due to the native `fetch` support introduced in this version.
+`FetchCustom` is a lightweight wrapper for the native `fetch` API in Node.js, providing additional functionality for handling HTTP requests and responses. It is designed to simplify the request process, especially when dealing with JSON, text, or blob data. This utility leverages the resolve pattern and requires **Node.js 22** or later.
 
 ## Features
 
@@ -19,7 +19,7 @@
 
 ## Requirements
 
-- **Node.js 18+**: This library relies on the native `fetch` API, which is available from Node.js 18.
+- **Node.js 22+**: Older versions no longer receive security updates. On Node.js 18 or 20, use `fetchcustom-vsm@4`.
 
 ## Usage
 
@@ -245,6 +245,10 @@ if (error) {
   const { data } = await response.toJson();
 }
 ```
+
+## Migrating from 4.x to 5.x
+
+The only breaking change is that Node.js 22 or later is required. The API is the same, so there is nothing to change in your code.
 
 ## Migrating from 3.x to 4.x
 

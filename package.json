@@ -41,12 +41,11 @@
     "@types/node": "^22.20.8",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3",
-    "vite": "^6.4.6",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   },
   "engineStrict": true,
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.0.0"
   },
   "keywords": [
     "fetch",
