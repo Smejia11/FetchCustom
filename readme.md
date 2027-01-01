@@ -33,7 +33,14 @@ npm i fetchcustom-vsm
 import { FetchCustom } from 'fetchcustom-vsm';
 ```
 
-> **Concurrent requests:** an instance keeps the state of its last request (`response`, `isTimeoutError`, `showResponseErrorClass()`...). Don't run several requests at the same time on one instance, or their responses will get mixed up: create one `FetchCustom` per concurrent request.
+A `FetchCustom` only holds configuration. Each `fetchCustom` call returns its own `FetchResult` with everything about that request (`response`, `fetchTimeMs`, `isTimeoutError`, `showResponseErrorClass()`, `toJson()`...), so you can create one instance and reuse it, also for concurrent requests:
+
+```typescript
+const [users, posts] = await Promise.all([
+  fetcher.fetchCustom('https://api.example.com/users'),
+  fetcher.fetchCustom('https://api.example.com/posts'),
+]);
+```
 
 ### Example Request
 
@@ -64,7 +71,7 @@ This method parses the response as JSON and returns the data or error.
 **Example:**
 
 ```typescript
-const result = await fetcher.toJson();
+const result = await response.toJson();
 if (result.error) {
   console.error('Error:', result.error);
 } else {
@@ -79,7 +86,7 @@ This method parses the response as plain text.
 **Example:**
 
 ```typescript
-const result = await fetcher.toText();
+const result = await response.toText();
 if (result.error) {
   console.error('Error:', result.error);
 } else {
@@ -94,7 +101,7 @@ This method parses the response as a blob.
 **Example:**
 
 ```typescript
-const result = await fetcher.toBlob();
+const result = await response.toBlob();
 if (result.error) {
   console.error('Error:', result.error);
 } else {
@@ -108,15 +115,15 @@ Pass a `timeout` (in milliseconds) to the constructor to abort the request autom
 
 ```typescript
 const fetcher = new FetchCustom({ timeout: 5000 });
-await fetcher.fetchCustom('https://api.example.com/data');
-if (fetcher.isTimeoutError) {
+const response = await fetcher.fetchCustom('https://api.example.com/data');
+if (response.isTimeoutError) {
   console.error('Request timed out');
 }
 ```
 
 ### Retry
 
-Pass a `retry` option to retry failed requests. By default, a request is retried when it fails with a network error, a timeout, or a `5xx` response, whatever its method: use `retryOn` if repeating a `POST` is not safe for your API. Invalid requests (such as a malformed URL) and errors thrown by an interceptor are not retried by default. Retrying stops when the `signal` you passed aborts, and a `ReadableStream` body is never retried because it can only be read once.
+Pass a `retry` option to retry failed requests. By default, a request is retried when it fails with a network error, a timeout, or a `5xx` response, but only if its method is idempotent (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`, `TRACE`): a `POST` or `PATCH` may have been applied before it failed, so repeating it could duplicate it. Use `retryOn` to choose yourself; it applies to every method. Invalid requests (such as a malformed URL) and errors thrown by an interceptor are not retried by default. Retrying stops when the `signal` you passed aborts, and a `ReadableStream` body is never retried because it can only be read once.
 
 ```typescript
 const fetcher = new FetchCustom({
@@ -125,11 +132,15 @@ const fetcher = new FetchCustom({
     delayMs: 300, // base delay between attempts
     backoff: 'exponential', // 'fixed' (default) or 'exponential'
     // Optional: override which failures are retried
-    retryOn: (error, response) => response?.status === 429,
+    retryOn: (error, response) => response.status === 429,
   },
 });
 await fetcher.fetchCustom('https://api.example.com/data');
 ```
+
+### Logging
+
+Nothing is logged by default. Pass `isShowLogsFetch: true` to log the duration and errors of every request to the console. Logged errors include the response headers, which may hold sensitive values such as cookies.
 
 ### Interceptors
 
@@ -217,17 +228,35 @@ You can also override it for a single call by passing `dispatcher` directly to `
 
 ## Error Handling
 
-If the fetch request returns a non-OK status (HTTP status code outside the 2xx range), `fetchCustom` does not throw: it stores a `ResponseError` on the instance, with details such as `status`, `statusText`, `url` and `headers`. Network errors, timeouts and invalid requests are reported the same way.
+If the fetch request returns a non-OK status (HTTP status code outside the 2xx range), `fetchCustom` does not throw: the result it returns holds a `ResponseError`, with details such as `status`, `statusText`, `url` and `headers`. Network errors, timeouts and invalid requests are reported the same way.
 
 ```typescript
-await fetcher.fetchCustom('https://api.example.com/data');
-const error = fetcher.showResponseErrorClass();
+const response = await fetcher.fetchCustom('https://api.example.com/data');
+const error = response.showResponseErrorClass();
 if (error) {
   console.error(error.status, error.statusText);
   // The body of the error response can still be read
-  const { data } = await fetcher.toJson();
+  const { data } = await response.toJson();
 }
 ```
+
+## Migrating from 3.x to 4.x
+
+- **Read results from the returned value, not from the instance.** `response`, `fetchTimeMs`, `domException`, the `is...Error` flags, `showResponseErrorClass()`, `showResponseErrorClassToString()`, `toJson()`, `toText()` and `toBlob()` moved from `FetchCustom` to the `FetchResult` returned by `fetchCustom`. In plain JavaScript, `fetcher.isTimeoutError` is now `undefined`, so a leftover check fails silently.
+
+  ```typescript
+  // 3.x
+  await fetcher.fetchCustom(url);
+  if (fetcher.isTimeoutError) { /* ... */ }
+
+  // 4.x
+  const result = await fetcher.fetchCustom(url);
+  if (result.isTimeoutError) { /* ... */ }
+  ```
+
+- **`POST` and `PATCH` are no longer retried by default.** To retry them too: `retryOn: (error, response) => response.status === 408 || response.status >= 500`.
+- **Logs are off by default.** Pass `isShowLogsFetch: true` to get them back.
+- **Only the package root can be imported.** Deep imports such as `fetchcustom-vsm/dist/FetchCustom.js` no longer resolve; everything public is exported from `fetchcustom-vsm`.
 
 ### 🌐 Important Links
 
