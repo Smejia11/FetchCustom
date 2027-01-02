@@ -1,5 +1,19 @@
 # fetchcustom
 
+## 5.4.0
+
+### Minor Changes
+
+- 80a49bf: feat: add `result.ok` and `result.error`
+
+  Tell whether the request worked, and why not, without reading the body. Useful for a `204 No Content`, which has no JSON to parse. `showResponseErrorClass()` still works and returns the same as `error`.
+
+- 80a49bf: feat: follow the OpenTelemetry conventions for errors
+
+  - `ResponseError` has a `type`, with the values of `error.type` (`'404'`, `'NetworkError'`, `'TimeoutError'`...), and keeps the original error as `cause`.
+  - With `tracer`, a request you cancel and a 3xx that is not followed no longer mark the span as an error, and network errors are described by their code, such as `ECONNREFUSED`.
+  - The `fetchcustom.retry` event has `fetchcustom.retry.reason` instead of `error.type`, so that a call that a retry fixed is not taken for a failed one.
+
 ## 5.3.0
 
 ### Minor Changes
