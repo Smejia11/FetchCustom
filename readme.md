@@ -9,6 +9,8 @@
 - **JSON Serialization**: Automatically serializes request bodies if they are plain objects or arrays.
 - **Custom Error Handling**: Provides a `ResponseError` class for detailed error messages, including HTTP status codes and status text.
 - **Data Parsing**: Supports methods for parsing responses as JSON, text, or blobs.
+- **Validation**: Check the response with your Zod, Valibot or ArkType schema, and get its type for free.
+- **Query parameters**: Pass them as an object, and they are encoded for you.
 - **Resolve Pattern**: Uses the resolve pattern to handle success and error states more gracefully.
 - **Base URL and shortcuts**: Set a `baseURL` once and call `get()`, `post()`, `put()`, `patch()` and `delete()`.
 - **Timeout**: Cancel a request automatically after a configurable number of milliseconds.
@@ -100,6 +102,27 @@ if (result.error) {
 }
 ```
 
+The type in `toJson<User>()` is a promise you make: nothing checks it. To check what the server really sent, pass a schema instead:
+
+```typescript
+import { z } from 'zod';
+
+const User = z.object({ id: z.number(), name: z.string() });
+
+const { data, error } = await response.toJson(User);
+if (error) {
+  console.error(error.message);
+  // The response does not match the schema: name: Invalid input: expected string, received undefined
+} else {
+  console.log(data.name); // data is a User, checked
+}
+```
+
+- It accepts any schema that follows [Standard Schema](https://standardschema.dev), such as those of Zod (3.24 or later), Valibot and ArkType. You install the one you want.
+- `data` is what the schema returns, with its defaults and transformations.
+- If the body does not match, `error` is a `ValidationError`, with every problem in `error.issues`. `result.ok` is still `true`, because the request worked, and it is not retried.
+- Some libraries quote the received value in their messages, so be careful when logging them.
+
 #### `toText<T>(): Promise<{ data: T | undefined; error: Error | undefined }>`
 
 This method parses the response as plain text.
@@ -135,7 +158,7 @@ if (result.error) {
 ```typescript
 const api = new FetchCustom({ baseURL: 'https://api.example.com/v1' });
 
-const users = await api.get('/users?page=2');
+const users = await api.get('/users', { query: { page: 2 } });
 const created = await api.post('/users', { name: 'Ada' });
 const replaced = await api.put('/users/1', { name: 'Ada', role: 'admin' });
 const updated = await api.patch('/users/1', { role: 'admin' });
@@ -153,6 +176,23 @@ A successful `DELETE`, `PUT` or `PATCH` often has an empty body (`204 No Content
 
 `baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are.
 
+#### Query parameters
+
+`query` works in every method, and encodes the keys and values:
+
+```typescript
+await api.get('/search', {
+  query: { q: 'fish & chips', tag: ['new', 'hot'], page: undefined },
+});
+// https://api.example.com/v1/search?q=fish+%26+chips&tag=new&tag=hot
+```
+
+- An array repeats its key. For another format, join it yourself: `{ tag: tags.join(',') }`.
+- `null` and `undefined` are left out.
+- Objects and dates are rejected, because each API expects its own format: `{ since: date.toISOString() }`.
+- It also takes a `URLSearchParams`, and is added to the query the URL already has. It can't be used with a `Request`.
+- Request interceptors receive it in the URL, not in `init`.
+
 #### Untrusted input in the URL
 
 Be careful when part of the URL comes from a user:
@@ -160,7 +200,7 @@ Be careful when part of the URL comes from a user:
 - An absolute URL ignores `baseURL`, so it could send your request, and the headers your interceptors add, to another server.
 - `..` can leave the path of `baseURL`: with the example above, `../admin` goes to `https://api.example.com/admin`.
 
-Encode every value you put in the URL, and set `allowAbsoluteUrls: false` to reject both cases:
+Pass the parameters in [`query`](#query-parameters), encode every value you put in the path, and set `allowAbsoluteUrls: false` to reject both cases:
 
 ```typescript
 const api = new FetchCustom({
@@ -209,7 +249,7 @@ await api.get('/users'); // without it
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
 - When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
 - `result.error` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
-- Validate `data` before trusting it: the type in `toJson<T>()` is not checked at runtime.
+- Validate `data` before trusting it: pass a schema to `toJson`, because the type in `toJson<T>()` is not checked at runtime.
 
 ### Timeout
 

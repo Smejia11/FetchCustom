@@ -1,6 +1,12 @@
 export * from './FetchCustom.js';
-export { FetchResult } from './FetchResult.js';
+export { FetchResult, type ReadResult } from './FetchResult.js';
 export { ResponseError } from './ResponseError.js';
+export type {
+  StandardSchema,
+  StandardSchemaIssue,
+  StandardSchemaResult,
+} from './StandardSchema.js';
+export { ValidationError } from './ValidationError.js';
 export * from './entities/http/http-entity.js';
 export * from './Result/result.js';
 export type {
@@ -13,6 +19,8 @@ export type {
   PatchRequestInit,
   PostRequestInit,
   PutRequestInit,
+  QueryParams,
+  QueryValue,
   RequestInterceptor,
   ResponseInterceptor,
   RetryOptions,
