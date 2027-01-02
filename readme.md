@@ -1,5 +1,8 @@
 # FetchCustom README
 
+[![CI](https://github.com/Smejia11/FetchCustom/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Smejia11/FetchCustom/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Smejia11/FetchCustom/actions/workflows/github-code-scanning/codeql/badge.svg?branch=master)](https://github.com/Smejia11/FetchCustom/actions/workflows/github-code-scanning/codeql)
+
 ## Introduction
 
 `FetchCustom` is a lightweight wrapper for the native `fetch` API in Node.js, providing additional functionality for handling HTTP requests and responses. It is designed to simplify the request process, especially when dealing with JSON, text, or blob data. This utility leverages the resolve pattern and requires **Node.js 22** or later.
@@ -21,6 +24,7 @@
 - **Interceptors**: Hook into a request before it is sent and a response before it is returned.
 - **Optional Fast Serialization**: Serialize the body with a compiled [`fast-json-stringify`](https://github.com/fastify/fast-json-stringify) function when you provide a JSON Schema.
 - **Optional Key Stripping**: Recursively remove `__proto__`/`constructor`/`prototype` keys from object/array bodies before serializing them.
+- **Optional Key Rejection**: Fail when a response brings a `__proto__` key that could change a prototype.
 - **Custom Dispatcher**: Plug in a Node/undici `Agent` to tune keep-alive/connection pooling, either as a per-instance default or per call.
 
 ## Requirements
@@ -249,7 +253,7 @@ await api.get('/users'); // without it
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
 - When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
 - `result.error` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
-- Validate `data` before trusting it: pass a schema to `toJson`, because the type in `toJson<T>()` is not checked at runtime.
+- Validate `data` before trusting it: pass a schema to `toJson`, because the type in `toJson<T>()` is not checked at runtime. If you don't use one, turn on [`rejectDangerousKeys`](#rejecting-dangerous-keys-in-a-response).
 
 ### Timeout
 
@@ -427,6 +431,31 @@ await fetcher.fetchCustom('https://api.example.com/users', {
 
 Reuse the same `bodySchema` object reference across calls so the compiled serializer is cached instead of recompiled on every request.
 
+### Rejecting dangerous keys in a response
+
+Copying or merging an object that comes from another API can change its prototype, if that API is malicious or was compromised:
+
+```typescript
+// The API answers {"name":"Ada","__proto__":{"isAdmin":true}}
+const user = Object.assign({}, data);
+user.isAdmin; // true
+```
+
+With `rejectDangerousKeys`, `toJson()` returns an `error` instead:
+
+```typescript
+const api = new FetchCustom({ rejectDangerousKeys: true });
+
+const { error } = await (await api.get('/users/1')).toJson();
+// error: The response contains a dangerous key: __proto__
+```
+
+- It rejects `__proto__`, and `constructor` if it contains `prototype`, at any depth. A field that is just called `constructor` is accepted.
+- It is checked before the schema you pass to `toJson`. `result.ok` is still `true`, and the request is not retried.
+- It is off by default, and only applies to `toJson()`: not to `toText()`, `toBlob()` or `result.response`.
+
+**It does not look for SQL or HTML**, which can be valid data. Use parameterized queries and escape what you show, and pass a schema to `toJson` to accept only the fields you expect.
+
 ### Stripping dangerous keys from the body
 
 `FetchCustom` does not merge the body into any shared object, so `__proto__`/`constructor`/`prototype` keys in it cannot pollute this library's own state. If you're calling a downstream API that you know merges the JSON body it receives in an unsafe way, you can opt into stripping those keys as defense-in-depth before the body leaves your app:
@@ -477,6 +506,25 @@ if (result.error) {
   const details = await result.response.json();
 }
 ```
+
+## How it is tested
+
+Every pull request runs the build, the format check, the type tests and the whole test suite on Node.js 22, 24 and 26. [CodeQL](https://codeql.github.com), the code analysis of GitHub, looks for known kinds of security problems in the code and in the workflows.
+
+The suite includes **fuzz tests**, which use [`fast-check`](https://fast-check.dev) to generate unusual inputs and check what must always be true. Among others:
+
+- With `allowAbsoluteUrls: false`, no URL leaves `baseURL`.
+- The CSRF token never reaches another server.
+- Secrets in the URL, headers, body and errors don't appear in logs or traces.
+- No request or response body makes the library throw.
+- With `rejectDangerousKeys`, no accepted response changes a prototype when merged.
+
+```bash
+pnpm test     # everything, with the same fuzz inputs every time
+pnpm run fuzz # 20,000 random inputs for each property
+```
+
+When a fuzz test fails, it prints the smallest input that breaks it and a seed. Run `FUZZ_SEED=<seed> pnpm run fuzz` to repeat it. On Windows, use Git Bash or WSL.
 
 ## Migrating from 4.x to 5.x
 

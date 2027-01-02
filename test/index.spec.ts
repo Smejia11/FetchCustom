@@ -1874,4 +1874,69 @@ describe('FetchCustom', () => {
       expect(read.error).toBeInstanceOf(TypeError);
     });
   });
+
+  describe('rejectDangerousKeys', () => {
+    const read = async (
+      body: string,
+      options: FetchCustomOptions = { rejectDangerousKeys: true },
+      schema?: StandardSchema,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(body));
+      const result = await new FetchCustom(options).get('https://x.example');
+      fetchSpy.mockRestore();
+      return schema ? result.toJson(schema) : result.toJson();
+    };
+
+    it.each([
+      ['{"__proto__":{"isAdmin":true}}', '__proto__'],
+      ['{"__proto__":1}', '__proto__'],
+      ['{"\\u005f_proto__":{}}', '__proto__'],
+      ['[{"a":[{"b":{"__proto__":{}}}]}]', '__proto__'],
+      ['{"constructor":{"prototype":{"x":1}}}', 'constructor.prototype'],
+      ['{"a":{"constructor":{"prototype":1}}}', 'constructor.prototype'],
+    ])('should reject %s', async (body, key) => {
+      const { data, error } = await read(body);
+      expect(data).toBeUndefined();
+      expect(error?.message).toEqual(
+        `The response contains a dangerous key: ${key}`,
+      );
+    });
+
+    it.each([
+      '{"constructor":"Ferrari","prototype":"F40"}',
+      '{"constructor":{"name":"Ferrari"}}',
+      '{"constructor":null,"text":"__proto__"}',
+      '["__proto__","constructor"]',
+      'null',
+      '"__proto__"',
+    ])('should accept %s', async (body) => {
+      const { data, error } = await read(body);
+      expect(error).toBeUndefined();
+      expect(data).toEqual(JSON.parse(body));
+    });
+
+    it('should be off by default', async () => {
+      const { data, error } = await read('{"__proto__":{"x":1}}', {});
+      expect(error).toBeUndefined();
+      expect(Object.keys(data as object)).toEqual(['__proto__']);
+    });
+
+    it('should reject before the schema can hide the key', async () => {
+      const schema = z.object({ name: z.string() });
+      const body = '{"name":"Ada","__proto__":{}}';
+      const { error } = await read(body, undefined, schema);
+      expect(error?.message).toContain('dangerous key');
+    });
+
+    it('should not overflow the stack with a deeply nested body', async () => {
+      const depth = 5000;
+      const body = (inner: string) =>
+        '{"a":'.repeat(depth) + inner + '}'.repeat(depth);
+      expect((await read(body('1'))).error).toBeUndefined();
+      const { error } = await read(body('{"__proto__":1}'));
+      expect(error?.message).toContain('dangerous key');
+    });
+  });
 });

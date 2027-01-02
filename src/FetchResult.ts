@@ -55,6 +55,37 @@ function withBodyLimit(response: Response, maxBytes: number): Response {
 }
 
 /**
+ * Fails if merging `value` into another object could change its prototype.
+ * `constructor` alone is a valid name for a field: it is only dangerous as the
+ * way to `prototype`. It has no recursion, as the nesting is up to the server.
+ */
+function assertNoDangerousKeys(value: unknown): void {
+  const pending = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (typeof current !== 'object' || current === null) continue;
+    if (Object.hasOwn(current, '__proto__')) {
+      throw new Error('The response contains a dangerous key: __proto__');
+    }
+    if (Object.hasOwn(current, 'constructor')) {
+      const { constructor } = current as { constructor: unknown };
+      if (
+        typeof constructor === 'object' &&
+        constructor !== null &&
+        Object.hasOwn(constructor, 'prototype')
+      ) {
+        throw new Error(
+          'The response contains a dangerous key: constructor.prototype',
+        );
+      }
+    }
+    for (const child of Object.values(current)) {
+      if (typeof child === 'object' && child !== null) pending.push(child);
+    }
+  }
+}
+
+/**
  * The result of a single `fetchCustom` call. Each call gets its own, so
  * concurrent requests made with the same `FetchCustom` never share state.
  */
@@ -78,12 +109,15 @@ export class FetchResult {
   readonly error?: ResponseError;
 
   private readonly maxResponseBytes: number;
+  private readonly rejectDangerousKeys: boolean;
 
   constructor(
     outcome: FetchOutcome,
     fetchTimeMs: number,
     maxResponseBytes: number = DEFAULT_MAX_RESPONSE_BYTES,
+    rejectDangerousKeys: boolean = false,
   ) {
+    this.rejectDangerousKeys = rejectDangerousKeys;
     this.maxResponseBytes = maxResponseBytes;
     const domErrorName = outcome.domException?.name;
     this.response = outcome.response;
@@ -128,6 +162,7 @@ export class FetchResult {
   async toJson<T>(...args: [] | [StandardSchema<T>]): Promise<ReadResult<T>> {
     return this.read<T>(async (response) => {
       const body: unknown = await response.json();
+      if (this.rejectDangerousKeys) assertNoDangerousKeys(body);
       // Counts the arguments so that a schema that is `undefined` by mistake
       // fails instead of skipping the validation.
       return args.length === 0 ? body : validate(args[0], body);

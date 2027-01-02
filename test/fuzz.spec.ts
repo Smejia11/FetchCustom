@@ -1,5 +1,6 @@
 import * as fc from 'fast-check';
 import { format } from 'node:util';
+import { createContext, runInContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FetchCustom,
@@ -442,4 +443,75 @@ describe('fuzzing', { timeout: TIMEOUT_MS }, () => {
         expect((error as ValidationError).issues).toBe(issues);
       },
     ));
+
+  it('should not let a response pollute a prototype', () => {
+    const key = fc.oneof(
+      anyString,
+      fc.constantFrom('__proto__', 'constructor', 'prototype', 'a'),
+    );
+    const { json } = fc.letrec<{ json: string }>((tie) => ({
+      json: fc.oneof(
+        { maxDepth: 5 },
+        fc
+          .oneof(anyString, fc.integer(), fc.constant(null))
+          .map((value) => JSON.stringify(value)),
+        fc.array(tie('json'), { maxLength: 3 }).map((items) => `[${items}]`),
+        fc
+          .array(fc.tuple(key, tie('json')), { maxLength: 3 })
+          .map(
+            (entries) =>
+              `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`)}}`,
+          ),
+      ),
+    }));
+    const attack = fc
+      .tuple(
+        fc.constantFrom(
+          '{"__proto__":{"x":1}}',
+          '{"constructor":{"prototype":{"x":1}}}',
+        ),
+        fc.array(fc.constantFrom('a', 'b'), { maxLength: 4 }),
+      )
+      .map(([body, path]) =>
+        path.reduce((inner, name) => `{"${name}":${inner}}`, body),
+      );
+    // A careless merge, as many applications have. In its own context, so that
+    // it can't pollute the one of the tests.
+    const context = createContext({});
+    const isPolluted = runInContext(
+      `(json) => {
+        const merge = (target, source) => {
+          for (const key of Object.keys(source)) {
+            const value = source[key];
+            const isObject = Object(value) === value;
+            if (!isObject || Object(target[key]) !== target[key]) {
+              // Some built-in properties can't be written.
+              try { target[key] = isObject ? {} : value } catch { continue }
+            }
+            if (isObject && target[key]) merge(target[key], value);
+          }
+        };
+        const before = Object.getOwnPropertyNames(Object.prototype);
+        const source = JSON.parse(json);
+        if (Object(source) === source) merge({}, source);
+        const added = Object.getOwnPropertyNames(Object.prototype)
+          .filter((name) => !before.includes(name));
+        for (const name of added) delete Object.prototype[name];
+        return added.length > 0;
+      }`,
+      context,
+    ) as (json: string) => boolean;
+    const api = new FetchCustom({ rejectDangerousKeys: true });
+    const body = fc.oneof({ weight: 4, arbitrary: json }, attack);
+    return check(body, async (body) => {
+      reply = () => new Response(body);
+      const { data, error } = await (
+        await api.get('https://x.example')
+      ).toJson();
+      if (isPolluted(body)) expect(error).toBeDefined();
+      if (!error) expect(data).toEqual(JSON.parse(body));
+      // Nothing is rejected without a reason.
+      else expect(body).toMatch(/"__proto__":|"constructor":.*"prototype":/);
+    });
+  });
 });
