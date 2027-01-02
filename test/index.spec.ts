@@ -1122,4 +1122,80 @@ describe('FetchCustom', () => {
       expect((await result.toJson()).error).toBeInstanceOf(TypeError);
     });
   });
+
+  describe('put, patch and delete', () => {
+    type Sent = { method: string; url: string; body: string; type?: string };
+    let server: http.Server;
+    let sent: Sent[];
+    let status: number;
+    let baseURL: string;
+
+    beforeEach(async () => {
+      sent = [];
+      status = 200;
+      server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          const { method = '', url = '', headers } = req;
+          sent.push({ method, url, body, type: headers['content-type'] });
+          res.writeHead(status);
+          res.end();
+        });
+      });
+      await new Promise<void>((done) => server.listen(0, done));
+      const { port } = server.address() as AddressInfo;
+      baseURL = `http://localhost:${port}/v1`;
+    });
+
+    afterEach(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    it.each(['put', 'patch'] as const)(
+      'should send a JSON body with %s',
+      async (name) => {
+        const { [name]: send } = new FetchCustom({ baseURL });
+        await send('/users/1', { name: 'Ada' });
+        await send('/users/1', 'plain', { headers: { 'X-Test': '1' } });
+        await send('/users/1');
+        const method = name.toUpperCase();
+        expect(sent).toMatchObject([
+          { method, url: '/v1/users/1', body: '{"name":"Ada"}' },
+          { method, body: 'plain' },
+          { method, body: '' },
+        ]);
+        expect(sent[0]?.type).toEqual('application/json');
+      },
+    );
+
+    it('should send a DELETE with or without a body', async () => {
+      const { delete: remove } = new FetchCustom({ baseURL });
+      await remove('/users/1');
+      await remove('/users', { body: { ids: [1, 2] } });
+      expect(sent).toMatchObject([
+        { method: 'DELETE', url: '/v1/users/1', body: '' },
+        { method: 'DELETE', url: '/v1/users', body: '{"ids":[1,2]}' },
+      ]);
+    });
+
+    it('should treat a 204 as a success', async () => {
+      status = 204;
+      const result = await new FetchCustom({ baseURL }).delete('/users/1');
+      expect(result.showResponseErrorClass()).toBeUndefined();
+      expect(await result.toText()).toEqual({ data: '', error: undefined });
+    });
+
+    it.each([
+      ['put', 3],
+      ['delete', 3],
+      ['patch', 1],
+    ] as const)('should send %s %i time(s) on a 500', async (name, times) => {
+      status = 500;
+      const retry = { attempts: 3, delayMs: 1 };
+      await new FetchCustom({ baseURL, retry })[name]('/users/1');
+      expect(sent).toHaveLength(times);
+    });
+  });
 });

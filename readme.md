@@ -10,7 +10,7 @@
 - **Custom Error Handling**: Provides a `ResponseError` class for detailed error messages, including HTTP status codes and status text.
 - **Data Parsing**: Supports methods for parsing responses as JSON, text, or blobs.
 - **Resolve Pattern**: Uses the resolve pattern to handle success and error states more gracefully.
-- **Base URL and shortcuts**: Set a `baseURL` once and call `get()` and `post()`.
+- **Base URL and shortcuts**: Set a `baseURL` once and call `get()`, `post()`, `put()`, `patch()` and `delete()`.
 - **Timeout**: Cancel a request automatically after a configurable number of milliseconds.
 - **Retry**: Automatically retry failed requests with fixed or exponential backoff.
 - **Response size limit**: Stop reading a body that is too large, 100 MB by default.
@@ -113,16 +113,26 @@ if (result.error) {
 }
 ```
 
-### Base URL, `get()` and `post()`
+### Base URL and shortcuts
 
 ```typescript
 const api = new FetchCustom({ baseURL: 'https://api.example.com/v1' });
 
 const users = await api.get('/users?page=2');
 const created = await api.post('/users', { name: 'Ada' });
+const replaced = await api.put('/users/1', { name: 'Ada', role: 'admin' });
+const updated = await api.patch('/users/1', { role: 'admin' });
+const deleted = await api.delete('/users/1');
 ```
 
-`get(input, init?)` and `post(input, body?, init?)` return the same `FetchResult` as `fetchCustom` and accept the same options. Use `fetchCustom` for any other method.
+| Shortcut                                                                | Retried by default |
+| ----------------------------------------------------------------------- | ------------------ |
+| `get(input, init?)`, `delete(input, init?)`, `put(input, body?, init?)` | Yes                |
+| `post(input, body?, init?)`, `patch(input, body?, init?)`               | No                 |
+
+They return the same `FetchResult` as `fetchCustom` and accept the same options. The last column only matters if you configure [`retry`](#retry). If an API needs a body in a `DELETE`, pass it in the options: `api.delete('/users', { body: { ids: [1, 2] } })`. Use `fetchCustom` for any other method.
+
+A successful `DELETE`, `PUT` or `PATCH` often has an empty body (`204 No Content`), which is not valid JSON, so `toJson()` returns an `error`. To know whether the request worked, check `result.showResponseErrorClass()`, or read the body with `toText()`.
 
 `baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are.
 
@@ -295,7 +305,7 @@ const fetcher = new FetchCustom({ dispatcher: keepAliveAgent });
 await fetcher.fetchCustom('https://api.example.com/data');
 ```
 
-You can also override it for a single call by passing `dispatcher` directly to `fetchCustom`. This isn't a proxy — `dispatcher` only controls how *this* client manages its own connections. To actually route requests through an HTTP proxy, pass an `undici.ProxyAgent` instead; that's a different (and separately installed) concern from keep-alive tuning.
+You can also override it for a single call by passing `dispatcher` directly to `fetchCustom`. This isn't a proxy — `dispatcher` only controls how _this_ client manages its own connections. To actually route requests through an HTTP proxy, pass an `undici.ProxyAgent` instead; that's a different (and separately installed) concern from keep-alive tuning.
 
 ## Error Handling
 
@@ -334,11 +344,15 @@ if (error) {
   ```typescript
   // 3.x
   await fetcher.fetchCustom(url);
-  if (fetcher.isTimeoutError) { /* ... */ }
+  if (fetcher.isTimeoutError) {
+    /* ... */
+  }
 
   // 4.x
   const result = await fetcher.fetchCustom(url);
-  if (result.isTimeoutError) { /* ... */ }
+  if (result.isTimeoutError) {
+    /* ... */
+  }
   ```
 
 - **`POST` and `PATCH` are no longer retried by default.** To retry them too: `retryOn: (error, response) => response.status === 408 || response.status >= 500`.

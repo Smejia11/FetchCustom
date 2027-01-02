@@ -1,11 +1,14 @@
 import { FetchResult, type FetchOutcome } from './FetchResult.js';
 import { ResponseError } from './ResponseError.js';
 import type {
+  DeleteRequestInit,
   FetchCustomOptions,
   FetchCustomRequestInit,
   GetRequestInit,
   Interceptors,
+  PatchRequestInit,
   PostRequestInit,
+  PutRequestInit,
   RequestInfo,
   RetryOptions,
 } from './types.js';
@@ -352,6 +355,9 @@ export class FetchCustom {
     this.fetchCustom = this.fetchCustom.bind(this);
     this.get = this.get.bind(this);
     this.post = this.post.bind(this);
+    this.put = this.put.bind(this);
+    this.patch = this.patch.bind(this);
+    this.delete = this.delete.bind(this);
     this.isShowLogsFetch = options?.isShowLogsFetch ?? false;
     this.timeoutMs = options?.timeout;
     this.retryOptions = options?.retry;
@@ -424,6 +430,29 @@ export class FetchCustom {
     init?: PostRequestInit,
   ): Promise<FetchResult> {
     return this.fetchCustom(input, { ...init, method: 'POST', body });
+  }
+
+  /** Sends a `PUT` request. A plain object or array `body` is sent as JSON. */
+  put(
+    input: RequestInfo,
+    body?: FetchCustomRequestInit['body'],
+    init?: PutRequestInit,
+  ): Promise<FetchResult> {
+    return this.fetchCustom(input, { ...init, method: 'PUT', body });
+  }
+
+  /** Sends a `PATCH` request. A plain object or array `body` is sent as JSON. */
+  patch(
+    input: RequestInfo,
+    body?: FetchCustomRequestInit['body'],
+    init?: PatchRequestInit,
+  ): Promise<FetchResult> {
+    return this.fetchCustom(input, { ...init, method: 'PATCH', body });
+  }
+
+  /** Sends a `DELETE` request. The rare API that needs a body takes it in `init`. */
+  delete(input: RequestInfo, init?: DeleteRequestInit): Promise<FetchResult> {
+    return this.fetchCustom(input, { ...init, method: 'DELETE' });
   }
 
   /** Sends the request, retrying as configured, until it has an outcome. */

@@ -33,6 +33,15 @@ export type GetRequestInit = Omit<
 /** Options of `post()`, which takes the body as its own argument. */
 export type PostRequestInit = Omit<FetchCustomRequestInit, 'method' | 'body'>;
 
+/** Options of `put()`, which takes the body as its own argument. */
+export type PutRequestInit = PostRequestInit;
+
+/** Options of `patch()`, which takes the body as its own argument. */
+export type PatchRequestInit = PostRequestInit;
+
+/** Options of `delete()`, which sets the method. */
+export type DeleteRequestInit = Omit<FetchCustomRequestInit, 'method'>;
+
 export interface RetryOptions {
   attempts: number;
   delayMs?: number;
