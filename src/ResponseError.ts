@@ -6,8 +6,22 @@ export class ResponseError extends Error {
   headers: Record<string, string>;
   body?: any;
   timestamp: string;
-  constructor(message: string, res: Response) {
-    super(message);
+  /**
+   * What went wrong, as the `error.type` of OpenTelemetry: the HTTP status
+   * (`'404'`) or, when there was no response, `NetworkError`, `TimeoutError`,
+   * `AbortError`, `SecurityError`, `DOMException` or `RequestError`.
+   */
+  type: string;
+  constructor(
+    message: string,
+    res: Response,
+    options?: { type?: string; cause?: unknown },
+  ) {
+    super(
+      message,
+      options && 'cause' in options ? { cause: options.cause } : {},
+    );
+    this.type = options?.type ?? String(res.status);
     this.name = 'ResponseError';
     this.response = res;
     this.status = res.status ?? 500;

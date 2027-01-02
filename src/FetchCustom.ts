@@ -181,6 +181,14 @@ const KNOWN_METHODS = new Set([
   'CONNECT',
 ]);
 
+// A DOMException can have any name, and `error.type` needs few distinct values.
+const DOM_ERROR_TYPES = new Set([
+  'AbortError',
+  'TimeoutError',
+  'NetworkError',
+  'SecurityError',
+]);
+
 /** `SpanStatusCode.ERROR` of OpenTelemetry. */
 const SPAN_STATUS_ERROR = 2;
 
@@ -284,11 +292,54 @@ async function withCsrfToken(
   return { ...init, headers, redirect: init?.redirect ?? 'manual' };
 }
 
-/** What went wrong, in few distinct values: `503`, `NetworkError`... */
-function errorType(outcome: FetchOutcome): string {
-  return hasServerResponse(outcome)
-    ? String(outcome.response.status)
-    : outcome.response.statusText;
+/**
+ * Records how a call ended, following the semantic conventions for HTTP:
+ * https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+ */
+function recordOutcome(
+  span: TracerSpan,
+  outcome: FetchOutcome,
+  callerSignal?: AbortSignal | null,
+): void {
+  const { response, responseError } = outcome;
+  const isAnswered = hasServerResponse(outcome);
+  // A browser hides the status of a redirect it did not follow behind a 0.
+  if (isAnswered && response.status !== 0) {
+    span.setAttributes({ 'http.response.status_code': response.status });
+  }
+  if (!responseError) return;
+  // Only 4xx and 5xx responses are errors, and cancelling on purpose is not.
+  if (isAnswered ? response.status < 400 : isCancelled(outcome, callerSignal)) {
+    return;
+  }
+  span.setAttributes({ 'error.type': responseError.type });
+  const message = networkErrorCode(responseError);
+  span.setStatus({ code: SPAN_STATUS_ERROR, ...(message && { message }) });
+}
+
+/** Whether the caller aborted the request, other than with a timeout. */
+function isCancelled(
+  { responseError }: FetchOutcome,
+  callerSignal?: AbortSignal | null,
+): boolean {
+  return (
+    callerSignal?.aborted === true &&
+    responseError?.cause === callerSignal.reason &&
+    responseError?.type !== 'TimeoutError'
+  );
+}
+
+/**
+ * The code of a network failure, such as `ECONNREFUSED`. Unlike the message of
+ * an error, it can't hold secrets.
+ */
+function networkErrorCode(error: ResponseError): string | undefined {
+  if (error.type !== 'NetworkError') return undefined;
+  const code = (error.cause as { cause?: { code?: unknown } } | undefined)
+    ?.cause?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code)
+    ? code
+    : undefined;
 }
 
 function hasServerResponse(outcome: FetchOutcome): boolean {
@@ -349,7 +400,14 @@ function failedOutcome(
     );
     return {
       response,
-      responseError: new ResponseError(`DOMException: ${error.name}`, response),
+      responseError: new ResponseError(
+        `DOMException: ${error.name}`,
+        response,
+        {
+          type: DOM_ERROR_TYPES.has(error.name) ? error.name : 'DOMException',
+          cause: error,
+        },
+      ),
       domException: error,
     };
   }
@@ -366,6 +424,7 @@ function failedOutcome(
       responseError: new ResponseError(
         `NetworkError: ${error.message}`,
         response,
+        { type: 'NetworkError', cause: error },
       ),
       isNetworkError: true,
     };
@@ -379,7 +438,10 @@ function failedOutcome(
   const response = syntheticResponse(500, 'RequestError', message);
   return {
     response,
-    responseError: new ResponseError(message, response),
+    responseError: new ResponseError(message, response, {
+      type: 'RequestError',
+      cause: error,
+    }),
     isRequestError: true,
   };
 }
@@ -539,15 +601,7 @@ export class FetchCustom {
       async (span) => {
         try {
           const outcome = await send(span);
-          if (hasServerResponse(outcome)) {
-            span.setAttributes({
-              'http.response.status_code': outcome.response.status,
-            });
-          }
-          if (outcome.responseError) {
-            span.setAttributes({ 'error.type': errorType(outcome) });
-            span.setStatus({ code: SPAN_STATUS_ERROR });
-          }
+          recordOutcome(span, outcome, effectiveSignal(input, init));
           return outcome;
         } finally {
           span.end();
@@ -738,7 +792,8 @@ export class FetchCustom {
         span?.addEvent('fetchcustom.retry', {
           'fetchcustom.retry.count': attempt + 1,
           'fetchcustom.retry.delay_ms': Math.round(delay),
-          'error.type': errorType(outcome),
+          // Not `error.type`: an error that is retried is not one of the call.
+          'fetchcustom.retry.reason': outcome.responseError.type,
         });
         await sleep(delay, callerSignal);
         if (callerSignal?.aborted) {

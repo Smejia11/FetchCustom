@@ -83,7 +83,7 @@ if (!result.ok) {
 }
 ```
 
-`ok` is `true` when the server answered with a 2xx status. Otherwise, `error` is a `ResponseError`, the same one `showResponseErrorClass()` and `toJson()` return. They don't look at the body: with `ok` being `true`, `toJson()` can still return an `error` if the body is not valid JSON.
+`ok` is `true` when the server answered with a 2xx status. Otherwise, `error` is a `ResponseError`, the same one `showResponseErrorClass()` and `toJson()` return. Its `type` says what went wrong in a few fixed values (`'404'`, `'NetworkError'`, `'TimeoutError'`...), and its `cause` is the original error, if there was one. They don't look at the body: with `ok` being `true`, `toJson()` can still return an `error` if the body is not valid JSON.
 
 #### `toJson<T>(): Promise<{ data: T | undefined; error: Error | undefined }>`
 
@@ -292,14 +292,33 @@ FetchCustom GET          fetchcustom.attempts=2
 
 Each call creates one span, which ends when the response headers arrive:
 
-| Attribute                                           | Value                                                                 |
-| --------------------------------------------------- | --------------------------------------------------------------------- |
-| `http.request.method`, `server.address`, `url.path` | What was requested, before interceptors                               |
-| `http.response.status_code`                         | Only if the server answered                                           |
-| `error.type`                                        | The status code, or `NetworkError`, `TimeoutError`, `RequestError`... |
-| `fetchcustom.attempts`                              | How many times it was sent                                            |
+| Attribute                                           | Value                                                                                                                                        |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `http.request.method`, `server.address`, `url.path` | What was requested, before interceptors                                                                                                      |
+| `http.response.status_code`                         | Only if the server answered                                                                                                                  |
+| `error.type`                                        | Only if the call failed: the status (`503`), `NetworkError`, `TimeoutError`, `AbortError`, `SecurityError`, `DOMException` or `RequestError` |
+| `fetchcustom.attempts`                              | How many times it was sent                                                                                                                   |
 
-Each retry adds a `fetchcustom.retry` event with `fetchcustom.retry.count`, `fetchcustom.retry.delay_ms` and the `error.type` that caused it.
+Each retry adds a `fetchcustom.retry` event with `fetchcustom.retry.count`, `fetchcustom.retry.delay_ms` and `fetchcustom.retry.reason`, the type of the error that caused it.
+
+Errors follow the [semantic conventions of OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status):
+
+| The call ended with                        | Span status                                              |
+| ------------------------------------------ | -------------------------------------------------------- |
+| 2xx, or a 3xx that was not followed        | Unset                                                    |
+| 4xx or 5xx                                 | `Error`                                                  |
+| A network error                            | `Error`, described by its code, such as `ECONNREFUSED`   |
+| A timeout or an invalid request            | `Error`                                                  |
+| A request you cancelled with your `signal` | Unset, as it was on purpose                              |
+| Success after a retry                      | Unset, as the failed attempts are not errors of the call |
+
+The message of an error is left out, as it may hold secrets. To record the failure yourself, `result.error.type` has the same value as `error.type`, and `result.error.cause` the original error:
+
+```typescript
+if (!result.ok) {
+  failures.add(1, { 'error.type': result.error?.type }); // a counter of yours
+}
+```
 
 This span has no query string, headers, bodies or error messages. The path is included, so don't put secrets in it. **The official instrumentation does record the query string**: if yours may hold secrets, hide it there with its `requestHook`:
 
