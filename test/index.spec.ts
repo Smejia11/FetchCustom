@@ -1551,4 +1551,37 @@ describe('FetchCustom', () => {
       for (const span of spans) expect(span.ended).toEqual(1);
     });
   });
+
+  describe('ok and error', () => {
+    it('should be ok without an error on success', async () => {
+      const result = await new FetchCustom().get(`${base}json-type`);
+      expect(result.ok).toBe(true);
+      expect(result.error).toBeUndefined();
+    });
+
+    it('should be ok on a 204, which has no JSON to parse', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const result = await new FetchCustom().delete('https://example.com/1');
+      fetchSpy.mockRestore();
+      expect(result.ok).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect((await result.toJson()).error).toBeInstanceOf(SyntaxError);
+      // Failing to parse the body does not change how the request went.
+      expect(result.ok).toBe(true);
+    });
+
+    it.each([
+      ['an HTTP error', () => `${base}json-type-400-status`, 400],
+      ['a request that never left', () => 'not a url', 500],
+    ])('should not be ok on %s', async (_name, url, status) => {
+      const result = await new FetchCustom().get(url());
+      expect(result.ok).toBe(false);
+      expect(result.error).toBeInstanceOf(ResponseError);
+      expect(result.error?.status).toEqual(status);
+      expect(result.error).toBe(result.showResponseErrorClass());
+      expect((await result.toJson()).error).toBe(result.error);
+    });
+  });
 });

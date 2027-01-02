@@ -67,4 +67,14 @@ describe('fetchCustom body types', () => {
     // @ts-expect-error the token is a function, as it can change
     new FetchCustom({ csrf: { token: 'x' } });
   });
+
+  it('should type ok and error', async () => {
+    const result = await fetchCustom('/');
+    const ok: boolean = result.ok;
+    if (result.error) result.error.status.toFixed();
+    // @ts-expect-error there may be no error
+    result.error.status;
+    // @ts-expect-error it is read-only
+    result.ok = ok;
+  });
 });

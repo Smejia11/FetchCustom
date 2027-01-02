@@ -57,7 +57,13 @@ export class FetchResult {
   readonly isNetworkError: boolean;
   readonly isSecurityError: boolean;
   readonly isUnknownDomError: boolean;
-  private readonly responseError?: ResponseError;
+  /**
+   * Whether the server answered with a 2xx status. It says nothing about the
+   * body, which `toJson` can still fail to parse.
+   */
+  readonly ok: boolean;
+  /** Why the request failed, or `undefined` when `ok` is `true`. */
+  readonly error?: ResponseError;
 
   private readonly maxResponseBytes: number;
 
@@ -70,7 +76,8 @@ export class FetchResult {
     const domErrorName = outcome.domException?.name;
     this.response = outcome.response;
     this.fetchTimeMs = fetchTimeMs;
-    this.responseError = outcome.responseError;
+    this.error = outcome.responseError;
+    this.ok = this.error === undefined;
     this.domException = outcome.domException;
     this.isTimeoutError = domErrorName === 'TimeoutError';
     this.isAbortError = domErrorName === 'AbortError';
@@ -85,12 +92,13 @@ export class FetchResult {
       !this.isNetworkError;
   }
 
+  /** The same as `error`. */
   showResponseErrorClass(): ResponseError | undefined {
-    return this.responseError;
+    return this.error;
   }
 
   showResponseErrorClassToString(): string | undefined {
-    return this.responseError?.toStringResponseError();
+    return this.error?.toStringResponseError();
   }
 
   /**
@@ -115,8 +123,7 @@ export class FetchResult {
   ): Promise<
     { data: T; error: undefined } | { data: undefined; error: Error }
   > {
-    if (this.responseError)
-      return { data: undefined, error: this.responseError };
+    if (this.error) return { data: undefined, error: this.error };
     const [error, data] = await result<T>(
       readBody(
         withBodyLimit(this.response, this.maxResponseBytes),
