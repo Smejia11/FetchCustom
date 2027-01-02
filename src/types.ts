@@ -24,6 +24,15 @@ export interface FetchCustomRequestInit extends Omit<RequestInit, 'body'> {
   dispatcher?: unknown;
 }
 
+/** Options of `get()`, which sets the method and sends no body. */
+export type GetRequestInit = Omit<
+  FetchCustomRequestInit,
+  'method' | 'body' | 'bodySchema'
+>;
+
+/** Options of `post()`, which takes the body as its own argument. */
+export type PostRequestInit = Omit<FetchCustomRequestInit, 'method' | 'body'>;
+
 export interface RetryOptions {
   attempts: number;
   delayMs?: number;
@@ -64,6 +73,22 @@ export interface Interceptors {
 }
 
 export interface FetchCustomOptions {
+  /**
+   * Prepended to every relative string passed as `input`, keeping its own
+   * path: with `https://api.example.com/v1`, both `users` and `/users` go to
+   * `https://api.example.com/v1/users`. Absolute URLs, `URL` and `Request`
+   * inputs are used as they are. It must not include a query string.
+   */
+  baseURL?: string | URL;
+  /**
+   * Set it to `false` to only accept relative strings that stay inside
+   * `baseURL`. Absolute URLs, `URL` and `Request` inputs, and paths that leave
+   * it (`../admin`) then fail without sending anything. `true` by default.
+   * Redirects are not followed either: they come back as an error with the 3xx
+   * response, unless the request sets its own `redirect`. The URL returned by a
+   * request interceptor is not checked.
+   */
+  allowAbsoluteUrls?: boolean;
   /** Log every request's duration and errors to the console. Off by default. */
   isShowLogsFetch?: boolean;
   timeout?: number;
@@ -78,6 +103,13 @@ export interface FetchCustomOptions {
    * "constructor".
    */
   stripDangerousKeys?: boolean;
+  /**
+   * The largest body, in bytes and once decompressed, that `toJson`, `toText`
+   * and `toBlob` read. A larger one stops downloading and comes back as an
+   * `error`. 100 MB (100_000_000) by default; `Infinity` removes the limit.
+   * It does not apply to reading `response` directly.
+   */
+  maxResponseBytes?: number;
   /**
    * A default Node/undici dispatcher (e.g. an `undici.Agent` tuned for
    * keep-alive) applied to every call made with this instance, unless a

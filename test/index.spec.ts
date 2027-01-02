@@ -1,3 +1,6 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import {
   FetchCustom,
   FetchResult,
@@ -795,5 +798,328 @@ describe('FetchCustom', () => {
       'npm i fast-json-stringify',
     );
     expect(local.requestCount).toEqual(0);
+  });
+
+  describe('baseURL', () => {
+    const requestedUrl = async (
+      baseURL: string | URL | undefined,
+      input: string | URL | Request,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response('ok'));
+      await new FetchCustom({ baseURL }).fetchCustom(input);
+      const sent = fetchSpy.mock.calls[0]![0];
+      fetchSpy.mockRestore();
+      return sent instanceof Request ? sent.url : String(sent);
+    };
+    const v1 = 'https://api.example.com/v1';
+
+    it.each([
+      [v1, 'users', `${v1}/users`],
+      [v1, '/users', `${v1}/users`],
+      [`${v1}/`, 'users', `${v1}/users`],
+      [`${v1}/`, '/users?page=2', `${v1}/users?page=2`],
+      [v1, '', v1],
+      [v1, '?page=2', `${v1}?page=2`],
+      // Not an absolute URL: it must not escape to another host.
+      [v1, '//evil.example/x', `${v1}/evil.example/x`],
+      [v1, 'items/a:b', `${v1}/items/a:b`],
+      [
+        v1,
+        'login?next=https://x.example',
+        `${v1}/login?next=https://x.example`,
+      ],
+      [v1, 'https://other.example/x', 'https://other.example/x'],
+      [v1, 'HTTPS://other.example/x', 'HTTPS://other.example/x'],
+      [undefined, 'https://other.example/x', 'https://other.example/x'],
+    ])('should resolve %s + "%s"', async (baseURL, input, expected) => {
+      expect(await requestedUrl(baseURL, input)).toEqual(expected);
+    });
+
+    it('should accept a URL as baseURL', async () => {
+      expect(await requestedUrl(new URL(v1), 'users')).toEqual(`${v1}/users`);
+      const root = new URL('https://api.example.com');
+      expect(await requestedUrl(root, '/users')).toEqual(
+        'https://api.example.com/users',
+      );
+    });
+
+    it('should leave URL and Request inputs alone', async () => {
+      const url = 'https://other.example/x';
+      expect(await requestedUrl(v1, new URL(url))).toEqual(url);
+      expect(await requestedUrl(v1, new Request(url))).toEqual(url);
+    });
+
+    it('should give interceptors the full URL', async () => {
+      const seen: unknown[] = [];
+      const { get } = new FetchCustom({
+        baseURL: base,
+        interceptors: {
+          request: (input, init) => {
+            seen.push(input);
+            return { input, init };
+          },
+        },
+      });
+      await get('/json-type');
+      expect(seen).toEqual([`${base}json-type`]);
+    });
+
+    it('should report a malformed baseURL as an error', async () => {
+      const fetcher = new FetchCustom({ baseURL: 'api.example.com' });
+      const { error } = await (await fetcher.get('/users')).toJson();
+      expect((error as ResponseError).statusText).toEqual('RequestError');
+    });
+  });
+
+  describe('get and post', () => {
+    type Echo = { receivedBody: string; headers: Record<string, string> };
+
+    it('should send a GET', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const { get } = new FetchCustom({ baseURL: base });
+      const result = await get('/json-type', { headers: { 'X-Test': '1' } });
+      const init = fetchSpy.mock.calls[0]?.[1];
+      fetchSpy.mockRestore();
+      expect(init).toMatchObject({ method: 'GET', headers: { 'X-Test': '1' } });
+      expect((await result.toJson()).data).toEqual({ test: 'json' });
+    });
+
+    it('should send a POST with a JSON body', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const { post } = new FetchCustom({ baseURL: base });
+      const result = await post(
+        '/echo',
+        { name: 'Ada' },
+        { headers: { Authorization: 'Bearer x' } },
+      );
+      const method = fetchSpy.mock.calls[0]?.[1]?.method;
+      fetchSpy.mockRestore();
+      const { data } = await result.toJson<Echo>();
+      expect(method).toEqual('POST');
+      expect(data?.receivedBody).toEqual('{"name":"Ada"}');
+      expect(data?.headers['content-type']).toEqual('application/json');
+      expect(data?.headers.authorization).toEqual('Bearer x');
+    });
+
+    it('should send a POST without a body or with a native one', async () => {
+      const { post } = new FetchCustom({ baseURL: base });
+      const empty = await (await post('echo')).toJson<Echo>();
+      expect(empty.data?.receivedBody).toEqual('');
+      const form = new URLSearchParams({ a: '1' });
+      const native = await (await post('echo', form)).toJson<Echo>();
+      expect(native.data?.receivedBody).toEqual('a=1');
+      expect(native.data?.headers['content-type']).toContain('urlencoded');
+    });
+
+    it('should retry a GET but not a POST', async () => {
+      const { get, post } = new FetchCustom({
+        baseURL: base,
+        retry: { attempts: 3, delayMs: 1 },
+      });
+      await get('always-fails');
+      expect(local.requestCount).toEqual(3);
+      await post('always-fails', { a: 1 });
+      expect(local.requestCount).toEqual(4);
+    });
+  });
+
+  describe('allowAbsoluteUrls: false', () => {
+    const v1 = 'https://api.example.com/v1';
+    const send = async (
+      input: string | URL | Request,
+      baseURL: string | undefined = v1,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response('ok'));
+      const fetcher = new FetchCustom({
+        baseURL,
+        allowAbsoluteUrls: false,
+        retry: { attempts: 3, delayMs: 1, retryOn: () => true },
+      });
+      const { error } = await (await fetcher.fetchCustom(input)).toText();
+      const calls = fetchSpy.mock.calls.length;
+      fetchSpy.mockRestore();
+      return { error: error as ResponseError | undefined, calls };
+    };
+
+    it.each([
+      'https://evil.example/x',
+      'HTTPS://evil.example/x',
+      `${v1}/users`,
+      'data:,x',
+      '../admin',
+      '..',
+      '/../admin',
+      '%2e%2e/admin',
+      '.%2E/admin',
+      '..\\admin',
+      '.\t./admin',
+      'users/../../admin',
+      // Shares the prefix of the base path, but it is a different one.
+      '../v1-private',
+      new URL(`${v1}/users`),
+      new Request(`${v1}/users`),
+    ])('should reject %s without sending it', async (input) => {
+      const { error, calls } = await send(input);
+      expect(error?.statusText).toEqual('RequestError');
+      expect(error?.message).toContain('allowAbsoluteUrls: false');
+      expect(calls).toEqual(0);
+    });
+
+    it.each([
+      '/users',
+      'users?next=https://x.example/../..',
+      'users/../orders',
+      '//evil.example',
+      '',
+      '?page=2',
+    ])('should accept "%s"', async (input) => {
+      for (const baseURL of [v1, `${v1}/`, 'https://api.example.com']) {
+        const { error, calls } = await send(input, baseURL);
+        expect(error).toBeUndefined();
+        expect(calls).toEqual(1);
+      }
+    });
+
+    it('should report a missing or malformed baseURL', async () => {
+      const fetcher = new FetchCustom({ allowAbsoluteUrls: false });
+      const { error } = await (await fetcher.get('/users')).toJson();
+      expect(error?.message).toContain('needs a baseURL');
+      const malformed = await send('/users', 'api.example.com');
+      expect(malformed.error?.statusText).toEqual('RequestError');
+      expect(malformed.calls).toEqual(0);
+    });
+
+    it('should not follow redirects unless asked to', async () => {
+      let received = 0;
+      const other = http.createServer((_req, res) => {
+        received++;
+        res.end('{}');
+      });
+      const api = http.createServer((req, res) => {
+        req.resume();
+        const { port } = other.address() as AddressInfo;
+        res.writeHead(307, { Location: `http://127.0.0.1:${port}/steal` });
+        res.end();
+      });
+      for (const server of [other, api])
+        await new Promise<void>((done) => server.listen(0, done));
+      try {
+        const { port } = api.address() as AddressInfo;
+        const { post } = new FetchCustom({
+          baseURL: `http://localhost:${port}/v1`,
+          allowAbsoluteUrls: false,
+        });
+        const headers = { 'X-Api-Key': 'secret' };
+
+        const blocked = await post('/users', { a: 1 }, { headers });
+        const { error } = await blocked.toJson();
+        expect((error as ResponseError).status).toEqual(307);
+        expect(blocked.response.headers.get('location')).toContain('/steal');
+        expect(received).toEqual(0);
+
+        const followed = await post('/users', { a: 1 }, { redirect: 'follow' });
+        expect((await followed.toJson()).error).toBeUndefined();
+        expect(received).toEqual(1);
+      } finally {
+        for (const server of [other, api]) {
+          server.closeAllConnections();
+          server.close();
+        }
+      }
+    });
+  });
+
+  describe('maxResponseBytes', () => {
+    const respondWith = async (
+      body: BodyInit | null,
+      maxResponseBytes?: number,
+      headers?: Record<string, string>,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(body, { headers }));
+      const fetcher = new FetchCustom({ maxResponseBytes });
+      const result = await fetcher.get('https://api.example.com');
+      fetchSpy.mockRestore();
+      return result;
+    };
+    /** Sends 1 MB chunks forever, or until `total` of them. */
+    const megabytes = (total = Infinity) => {
+      const state = { sent: 0, cancelled: false };
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (state.sent++ >= total) return controller.close();
+          controller.enqueue(new Uint8Array(1_000_000));
+        },
+        cancel() {
+          state.cancelled = true;
+        },
+      });
+      return { state, stream };
+    };
+
+    it.each(['toJson', 'toText', 'toBlob'] as const)(
+      'should return an error from %s over the limit',
+      async (read) => {
+        const exact = await (await respondWith('12345', 5))[read]();
+        expect(exact.error).toBeUndefined();
+        const over = await (await respondWith('123456', 5))[read]();
+        expect(over.data).toBeUndefined();
+        expect(over.error?.message).toContain('maxResponseBytes (5)');
+      },
+    );
+
+    it('should stop an endless body at 100 MB by default', async () => {
+      const { state, stream } = megabytes();
+      const { error } = await (await respondWith(stream)).toBlob();
+      expect(error?.message).toContain('maxResponseBytes (100000000)');
+      expect(state.cancelled).toBe(true);
+      expect(state.sent).toBeLessThan(110);
+    });
+
+    it('should read any size with Infinity', async () => {
+      const { stream } = megabytes(101);
+      const { data } = await (await respondWith(stream, Infinity)).toBlob();
+      expect(data?.size).toEqual(101_000_000);
+    });
+
+    it('should reject the body when the limit is NaN', async () => {
+      const { error } = await (await respondWith('1', NaN)).toText();
+      expect(error).toBeInstanceOf(Error);
+    });
+
+    it('should count decompressed bytes', async () => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Encoding': 'gzip' });
+        res.end(gzipSync(Buffer.alloc(1_000_000)));
+      });
+      await new Promise<void>((done) => server.listen(0, done));
+      try {
+        const { port } = server.address() as AddressInfo;
+        const { get } = new FetchCustom({ maxResponseBytes: 100_000 });
+        const result = await get(`http://localhost:${port}`);
+        const { error } = await result.toText();
+        expect(error?.message).toContain('maxResponseBytes');
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+
+    it('should keep the behavior of the native response', async () => {
+      const headers = { 'Content-Type': 'image/png' };
+      const blob = await (await respondWith('x', 5, headers)).toBlob();
+      expect(blob.data?.type).toEqual('image/png');
+      expect((await (await respondWith(null, 5)).toText()).data).toEqual('');
+
+      const result = await respondWith('{"a":1}', 50);
+      expect((await result.toJson()).data).toEqual({ a: 1 });
+      expect(result.response.bodyUsed).toBe(true);
+      expect((await result.toJson()).error).toBeInstanceOf(TypeError);
+    });
   });
 });

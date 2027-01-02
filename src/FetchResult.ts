@@ -11,6 +11,37 @@ export interface FetchOutcome {
   isRequestError?: boolean;
 }
 
+export const DEFAULT_MAX_RESPONSE_BYTES = 100_000_000;
+
+/**
+ * A response whose body fails, and stops downloading, once it goes over
+ * `maxBytes`. It counts what arrives, already decompressed, instead of trusting
+ * `Content-Length`.
+ */
+function withBodyLimit(response: Response, maxBytes: number): Response {
+  const { body } = response;
+  // Reading a body twice fails by itself, with a clearer native error.
+  if (!body || body.locked || response.bodyUsed || maxBytes === Infinity) {
+    return response;
+  }
+  let received = 0;
+  const limited = body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        // Written so that a NaN limit rejects the body instead of allowing it.
+        if (!(received <= maxBytes)) {
+          throw new Error(
+            `The response body exceeds maxResponseBytes (${maxBytes})`,
+          );
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  return new Response(limited, { headers: response.headers });
+}
+
 /**
  * The result of a single `fetchCustom` call. Each call gets its own, so
  * concurrent requests made with the same `FetchCustom` never share state.
@@ -28,7 +59,14 @@ export class FetchResult {
   readonly isUnknownDomError: boolean;
   private readonly responseError?: ResponseError;
 
-  constructor(outcome: FetchOutcome, fetchTimeMs: number) {
+  private readonly maxResponseBytes: number;
+
+  constructor(
+    outcome: FetchOutcome,
+    fetchTimeMs: number,
+    maxResponseBytes: number = DEFAULT_MAX_RESPONSE_BYTES,
+  ) {
+    this.maxResponseBytes = maxResponseBytes;
     const domErrorName = outcome.domException?.name;
     this.response = outcome.response;
     this.fetchTimeMs = fetchTimeMs;
@@ -61,25 +99,29 @@ export class FetchResult {
    * `response` directly to read what the server sent with the error.
    */
   async toJson<T>() {
-    return this.read<T>(() => this.response.json());
+    return this.read<T>((response) => response.json());
   }
 
   async toText<T = string>() {
-    return this.read<T>(() => this.response.text());
+    return this.read<T>((response) => response.text());
   }
 
   async toBlob<T = Blob>() {
-    return this.read<T>(() => this.response.blob());
+    return this.read<T>((response) => response.blob());
   }
 
   private async read<T>(
-    readBody: () => Promise<unknown>,
+    readBody: (response: Response) => Promise<unknown>,
   ): Promise<
     { data: T; error: undefined } | { data: undefined; error: Error }
   > {
     if (this.responseError)
       return { data: undefined, error: this.responseError };
-    const [error, data] = await result<T>(readBody() as Promise<T>);
+    const [error, data] = await result<T>(
+      readBody(
+        withBodyLimit(this.response, this.maxResponseBytes),
+      ) as Promise<T>,
+    );
     if (error !== null) return { data: undefined, error };
     return { data: data as T, error: undefined };
   }

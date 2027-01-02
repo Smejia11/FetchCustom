@@ -6,7 +6,9 @@ export * from './Result/result.js';
 export type {
   FetchCustomOptions,
   FetchCustomRequestInit,
+  GetRequestInit,
   Interceptors,
+  PostRequestInit,
   RequestInterceptor,
   ResponseInterceptor,
   RetryOptions,

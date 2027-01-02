@@ -10,8 +10,10 @@
 - **Custom Error Handling**: Provides a `ResponseError` class for detailed error messages, including HTTP status codes and status text.
 - **Data Parsing**: Supports methods for parsing responses as JSON, text, or blobs.
 - **Resolve Pattern**: Uses the resolve pattern to handle success and error states more gracefully.
+- **Base URL and shortcuts**: Set a `baseURL` once and call `get()` and `post()`.
 - **Timeout**: Cancel a request automatically after a configurable number of milliseconds.
 - **Retry**: Automatically retry failed requests with fixed or exponential backoff.
+- **Response size limit**: Stop reading a body that is too large, 100 MB by default.
 - **Interceptors**: Hook into a request before it is sent and a response before it is returned.
 - **Optional Fast Serialization**: Serialize the body with a compiled [`fast-json-stringify`](https://github.com/fastify/fast-json-stringify) function when you provide a JSON Schema.
 - **Optional Key Stripping**: Recursively remove `__proto__`/`constructor`/`prototype` keys from object/array bodies before serializing them.
@@ -111,6 +113,51 @@ if (result.error) {
 }
 ```
 
+### Base URL, `get()` and `post()`
+
+```typescript
+const api = new FetchCustom({ baseURL: 'https://api.example.com/v1' });
+
+const users = await api.get('/users?page=2');
+const created = await api.post('/users', { name: 'Ada' });
+```
+
+`get(input, init?)` and `post(input, body?, init?)` return the same `FetchResult` as `fetchCustom` and accept the same options. Use `fetchCustom` for any other method.
+
+`baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are.
+
+#### Untrusted input in the URL
+
+Be careful when part of the URL comes from a user:
+
+- An absolute URL ignores `baseURL`, so it could send your request, and the headers your interceptors add, to another server.
+- `..` can leave the path of `baseURL`: with the example above, `../admin` goes to `https://api.example.com/admin`.
+
+Encode every value you put in the URL, and set `allowAbsoluteUrls: false` to reject both cases:
+
+```typescript
+const api = new FetchCustom({
+  baseURL: 'https://api.example.com/v1',
+  allowAbsoluteUrls: false,
+});
+
+await api.get(`/users/${encodeURIComponent(id)}`);
+
+const { error } = await (await api.get('../admin')).toJson();
+// error: The URL is outside baseURL. Nothing was sent.
+```
+
+With `allowAbsoluteUrls: false`, only strings relative to `baseURL` are accepted, not `URL` or `Request` objects. It checks that the request stays inside `baseURL`, not which path it reaches there: `/users/../orders` is still accepted, and `encodeURIComponent` does not change an `id` that is exactly `..`, so validate the format of your values too. The URL returned by a request interceptor is not checked.
+
+Redirects are not followed either, because they could lead to another server: a 3xx response comes back as an `error`, with its target in `result.response.headers.get('location')`. Pass `redirect: 'follow'` in a request to follow them anyway.
+
+#### Security notes
+
+- Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
+- When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
+- `isShowLogsFetch`, `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't show these errors to your users.
+- Validate `data` before trusting it: the type in `toJson<T>()` is not checked at runtime.
+
 ### Timeout
 
 Pass a `timeout` (in milliseconds) to the constructor to abort the request automatically. It is combined with any `signal` you pass to `fetchCustom`, so both can cancel the request.
@@ -145,6 +192,16 @@ await fetcher.fetchCustom('https://api.example.com/data');
 When a `429` or `503` response carries a `Retry-After` header, in seconds or as a date, the next attempt waits at least that long, also when `retryOn` decides the retries. If it asks for more than `maxRetryAfterMs`, the response is returned at once: retrying earlier would only be rejected again. The `signal` you pass cancels the wait; `timeout` applies to each attempt and doesn't count it.
 
 Use `jitter` when many clients may fail at the same time, so that they don't all retry at once.
+
+### Response size limit
+
+`toJson()`, `toText()` and `toBlob()` read up to 100 MB, so that a broken or malicious server can't exhaust the memory of your application. A larger body stops downloading and comes back as an `error`. The limit counts the decompressed size. Lower it if you know how large your responses are:
+
+```typescript
+const fetcher = new FetchCustom({ maxResponseBytes: 1_000_000 }); // 1 MB
+```
+
+Use `Infinity` to remove the limit. For large downloads, it is better to read `result.response.body` as a stream, which has no limit and does not keep everything in memory.
 
 ### Logging
 

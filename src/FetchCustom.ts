@@ -3,7 +3,9 @@ import { ResponseError } from './ResponseError.js';
 import type {
   FetchCustomOptions,
   FetchCustomRequestInit,
+  GetRequestInit,
   Interceptors,
+  PostRequestInit,
   RequestInfo,
   RetryOptions,
 } from './types.js';
@@ -166,6 +168,43 @@ const IDEMPOTENT_METHODS = new Set([
   'TRACE',
 ]);
 
+const ABSOLUTE_URL = /^(?:[a-z][a-z\d+.-]*:\/\/|data:|blob:)/i;
+
+/**
+ * Appends a relative `input` to `baseURL`, keeping the path of the latter:
+ * `new URL('/users', 'https://api.example.com/v1')` would drop the `/v1`.
+ */
+function resolveInput(input: RequestInfo, baseURL?: string): RequestInfo {
+  if (!baseURL || typeof input !== 'string' || ABSOLUTE_URL.test(input)) {
+    return input;
+  }
+  if (input === '' || input.startsWith('?') || input.startsWith('#')) {
+    return baseURL + input;
+  }
+  return `${baseURL.replace(/\/+$/, '')}/${input.replace(/^\/+/, '')}`;
+}
+
+/** Fails unless `input` is relative and stays inside `baseURL`. */
+function assertInsideBaseURL(input: RequestInfo, baseURL?: string): void {
+  if (!baseURL) {
+    throw new Error('allowAbsoluteUrls: false needs a baseURL');
+  }
+  if (typeof input !== 'string' || ABSOLUTE_URL.test(input)) {
+    throw new Error('Absolute URLs are not allowed (allowAbsoluteUrls: false)');
+  }
+  // Compare parsed URLs: parsing is what resolves `..` and `%2e%2e`.
+  const base = new URL(baseURL);
+  const target = new URL(resolveInput(input, baseURL) as string);
+  const basePath = base.pathname.replace(/\/+$/, '');
+  const isInside =
+    target.origin === base.origin &&
+    (target.pathname === basePath ||
+      target.pathname.startsWith(`${basePath}/`));
+  if (!isInside) {
+    throw new Error('The URL is outside baseURL (allowAbsoluteUrls: false)');
+  }
+}
+
 function requestMethod(
   input: RequestInfo,
   init?: FetchCustomRequestInit,
@@ -305,15 +344,23 @@ export class FetchCustom {
   private interceptorsOptions?: Interceptors;
   private stripDangerousKeysOption: boolean;
   private defaultDispatcher?: unknown;
+  private baseURL?: string;
+  private allowAbsoluteUrls: boolean;
+  private maxResponseBytes?: number;
 
   constructor(options?: FetchCustomOptions) {
     this.fetchCustom = this.fetchCustom.bind(this);
+    this.get = this.get.bind(this);
+    this.post = this.post.bind(this);
     this.isShowLogsFetch = options?.isShowLogsFetch ?? false;
     this.timeoutMs = options?.timeout;
     this.retryOptions = options?.retry;
     this.interceptorsOptions = options?.interceptors;
     this.stripDangerousKeysOption = options?.stripDangerousKeys ?? false;
     this.defaultDispatcher = options?.dispatcher;
+    this.baseURL = options?.baseURL?.toString();
+    this.maxResponseBytes = options?.maxResponseBytes;
+    this.allowAbsoluteUrls = options?.allowAbsoluteUrls ?? true;
   }
 
   public get _isShowLogsFetch(): boolean {
@@ -338,12 +385,45 @@ export class FetchCustom {
   ): Promise<FetchResult> {
     const start = Date.now();
     try {
-      const outcome = await this.request(input, init);
-      return new FetchResult(outcome, Date.now() - start);
+      const outcome =
+        this.rejectedInput(input) ??
+        (await this.request(resolveInput(input, this.baseURL), init));
+      return new FetchResult(
+        outcome,
+        Date.now() - start,
+        this.maxResponseBytes,
+      );
     } finally {
       if (this.isShowLogsFetch)
         console.log(`Fetch took ${Date.now() - start} ms`);
     }
+  }
+
+  /** The failure of an input that `allowAbsoluteUrls: false` forbids. */
+  private rejectedInput(input: RequestInfo): FetchOutcome | undefined {
+    if (this.allowAbsoluteUrls) return undefined;
+    try {
+      assertInsideBaseURL(input, this.baseURL);
+      return undefined;
+    } catch (error) {
+      const outcome = failedOutcome(error);
+      this.logFailure(outcome);
+      return outcome;
+    }
+  }
+
+  /** Sends a `GET` request. */
+  get(input: RequestInfo, init?: GetRequestInit): Promise<FetchResult> {
+    return this.fetchCustom(input, { ...init, method: 'GET' });
+  }
+
+  /** Sends a `POST` request. A plain object or array `body` is sent as JSON. */
+  post(
+    input: RequestInfo,
+    body?: FetchCustomRequestInit['body'],
+    init?: PostRequestInit,
+  ): Promise<FetchResult> {
+    return this.fetchCustom(input, { ...init, method: 'POST', body });
   }
 
   /** Sends the request, retrying as configured, until it has an outcome. */
@@ -412,6 +492,12 @@ export class FetchCustom {
             ...initOptions,
             dispatcher: this.defaultDispatcher,
           };
+        }
+
+        // Following a redirect could leave baseURL with the body and custom
+        // headers of the request, so hand the 3xx back as an error instead.
+        if (!this.allowAbsoluteUrls && initOptions?.redirect === undefined) {
+          initOptions = { ...initOptions, redirect: 'manual' };
         }
 
         let res: Response;
