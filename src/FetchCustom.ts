@@ -1,6 +1,7 @@
 import { FetchResult, type FetchOutcome } from './FetchResult.js';
 import { ResponseError } from './ResponseError.js';
 import type {
+  CsrfOptions,
   DeleteRequestInit,
   FetchCustomOptions,
   FetchCustomRequestInit,
@@ -11,6 +12,8 @@ import type {
   PutRequestInit,
   RequestInfo,
   RetryOptions,
+  Tracer,
+  TracerSpan,
 } from './types.js';
 
 /** Waits `ms`, resolving early if `signal` aborts in the meantime. */
@@ -171,6 +174,16 @@ const IDEMPOTENT_METHODS = new Set([
   'TRACE',
 ]);
 
+const KNOWN_METHODS = new Set([
+  ...IDEMPOTENT_METHODS,
+  'POST',
+  'PATCH',
+  'CONNECT',
+]);
+
+/** `SpanStatusCode.ERROR` of OpenTelemetry. */
+const SPAN_STATUS_ERROR = 2;
+
 const ABSOLUTE_URL = /^(?:[a-z][a-z\d+.-]*:\/\/|data:|blob:)/i;
 
 /**
@@ -187,6 +200,23 @@ function resolveInput(input: RequestInfo, baseURL?: string): RequestInfo {
   return `${baseURL.replace(/\/+$/, '')}/${input.replace(/^\/+/, '')}`;
 }
 
+/** Parses a URL. In a browser, a relative one is resolved against the page. */
+function parseUrl(url: string | URL): URL {
+  const { document, location } = globalThis;
+  return new URL(url, document?.baseURI ?? location?.href);
+}
+
+/** Compares parsed URLs: parsing is what resolves `..` and `%2e%2e`. */
+function isInsideBaseURL(url: string | URL, baseURL: string): boolean {
+  const base = parseUrl(baseURL);
+  const target = parseUrl(url);
+  const basePath = base.pathname.replace(/\/+$/, '');
+  return (
+    target.origin === base.origin &&
+    (target.pathname === basePath || target.pathname.startsWith(`${basePath}/`))
+  );
+}
+
 /** Fails unless `input` is relative and stays inside `baseURL`. */
 function assertInsideBaseURL(input: RequestInfo, baseURL?: string): void {
   if (!baseURL) {
@@ -195,15 +225,7 @@ function assertInsideBaseURL(input: RequestInfo, baseURL?: string): void {
   if (typeof input !== 'string' || ABSOLUTE_URL.test(input)) {
     throw new Error('Absolute URLs are not allowed (allowAbsoluteUrls: false)');
   }
-  // Compare parsed URLs: parsing is what resolves `..` and `%2e%2e`.
-  const base = new URL(baseURL);
-  const target = new URL(resolveInput(input, baseURL) as string);
-  const basePath = base.pathname.replace(/\/+$/, '');
-  const isInside =
-    target.origin === base.origin &&
-    (target.pathname === basePath ||
-      target.pathname.startsWith(`${basePath}/`));
-  if (!isInside) {
+  if (!isInsideBaseURL(resolveInput(input, baseURL) as string, baseURL)) {
     throw new Error('The URL is outside baseURL (allowAbsoluteUrls: false)');
   }
 }
@@ -220,13 +242,79 @@ function requestMethod(
 /** The URL without user, password, query values or fragment. */
 function urlForLog(input: RequestInfo): string {
   try {
-    const url = new URL(input instanceof Request ? input.url : input);
+    const url = parseUrl(input instanceof Request ? input.url : input);
     // The content of a `data:` URL is the URL itself.
     if (!/^https?:$/.test(url.protocol)) return `${url.protocol}***`;
     const query = url.search ? '?***' : '';
     return `${url.protocol}//${url.host}${url.pathname}${query}`;
   } catch {
     return '(invalid URL)';
+  }
+}
+
+// The ones that must not change anything on the server, so need no token.
+const CSRF_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE']);
+
+/**
+ * Adds the CSRF token to a request that may change data and goes to `baseURL`.
+ * Any other is returned as it is, so that the token never reaches another site.
+ */
+async function withCsrfToken(
+  csrf: CsrfOptions,
+  baseURL: string | undefined,
+  method: string,
+  input: RequestInfo,
+  init?: FetchCustomRequestInit,
+): Promise<FetchCustomRequestInit | undefined> {
+  if (CSRF_SAFE_METHODS.has(method)) return init;
+  if (!baseURL) throw new Error('csrf needs a baseURL');
+  const url = input instanceof Request ? input.url : input;
+  if (!isInsideBaseURL(url, baseURL)) return init;
+
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  );
+  const headerName = csrf.headerName ?? 'X-CSRF-Token';
+  if (!headers.has(headerName)) {
+    const token = await csrf.token();
+    if (!token) throw new Error('csrf.token() did not return a token');
+    headers.set(headerName, token);
+  }
+  // A redirect could take the token to another site.
+  return { ...init, headers, redirect: init?.redirect ?? 'manual' };
+}
+
+/** What went wrong, in few distinct values: `503`, `NetworkError`... */
+function errorType(outcome: FetchOutcome): string {
+  return hasServerResponse(outcome)
+    ? String(outcome.response.status)
+    : outcome.response.statusText;
+}
+
+function hasServerResponse(outcome: FetchOutcome): boolean {
+  return !(
+    outcome.domException ||
+    outcome.isNetworkError ||
+    outcome.isRequestError
+  );
+}
+
+/** Describes a call in its span, without query values or credentials. */
+function spanAttributes(
+  method: string,
+  input: RequestInfo,
+): Record<string, string> {
+  const attributes = { 'http.request.method': method };
+  try {
+    const url = parseUrl(input instanceof Request ? input.url : input);
+    if (!/^https?:$/.test(url.protocol)) return attributes;
+    return {
+      ...attributes,
+      'server.address': url.hostname,
+      'url.path': url.pathname,
+    };
+  } catch {
+    return attributes;
   }
 }
 
@@ -363,6 +451,8 @@ export class FetchCustom {
   private baseURL?: string;
   private allowAbsoluteUrls: boolean;
   private maxResponseBytes?: number;
+  private csrf?: CsrfOptions;
+  private tracer?: Tracer;
 
   constructor(options?: FetchCustomOptions) {
     this.fetchCustom = this.fetchCustom.bind(this);
@@ -378,6 +468,8 @@ export class FetchCustom {
     this.stripDangerousKeysOption = options?.stripDangerousKeys ?? false;
     this.defaultDispatcher = options?.dispatcher;
     this.baseURL = options?.baseURL?.toString();
+    this.csrf = options?.csrf;
+    this.tracer = options?.tracer;
     this.maxResponseBytes = options?.maxResponseBytes;
     this.allowAbsoluteUrls = options?.allowAbsoluteUrls ?? true;
   }
@@ -411,9 +503,12 @@ export class FetchCustom {
   ): Promise<FetchResult> {
     const start = Date.now();
     try {
-      const outcome =
-        this.rejectedInput(input, init) ??
-        (await this.request(resolveInput(input, this.baseURL), init));
+      const url = resolveInput(input, this.baseURL);
+      const send = async (span?: TracerSpan) =>
+        this.rejectedInput(input, init) ?? this.request(url, init, span);
+      const outcome = this.tracer
+        ? await this.traced(this.tracer, url, init, send)
+        : await send();
       return new FetchResult(
         outcome,
         Date.now() - start,
@@ -423,6 +518,42 @@ export class FetchCustom {
       if (this.isShowLogsFetch)
         console.log(`Fetch took ${Date.now() - start} ms`);
     }
+  }
+
+  /**
+   * Runs `send` inside a span that groups all its attempts. It is not an HTTP
+   * client span: those belong to each attempt and come from the
+   * instrumentation of `fetch`, which nests them under this one.
+   */
+  private traced(
+    tracer: Tracer,
+    input: RequestInfo,
+    init: FetchCustomRequestInit | undefined,
+    send: (span: TracerSpan) => Promise<FetchOutcome>,
+  ): Promise<FetchOutcome> {
+    const requested = requestMethod(input, init);
+    const method = KNOWN_METHODS.has(requested) ? requested : '_OTHER';
+    return tracer.startActiveSpan(
+      `FetchCustom ${method === '_OTHER' ? 'HTTP' : method}`,
+      { attributes: spanAttributes(method, input) },
+      async (span) => {
+        try {
+          const outcome = await send(span);
+          if (hasServerResponse(outcome)) {
+            span.setAttributes({
+              'http.response.status_code': outcome.response.status,
+            });
+          }
+          if (outcome.responseError) {
+            span.setAttributes({ 'error.type': errorType(outcome) });
+            span.setStatus({ code: SPAN_STATUS_ERROR });
+          }
+          return outcome;
+        } finally {
+          span.end();
+        }
+      },
+    );
   }
 
   /** The failure of an input that `allowAbsoluteUrls: false` forbids. */
@@ -482,6 +613,7 @@ export class FetchCustom {
   private async request(
     input: RequestInfo,
     init?: FetchCustomRequestInit,
+    span?: TracerSpan,
   ): Promise<FetchOutcome> {
     const totalAttempts = Math.max(1, this.retryOptions?.attempts ?? 1);
     const callerSignal = effectiveSignal(input, init);
@@ -490,6 +622,7 @@ export class FetchCustom {
       // Written so that a NaN or fractional `attempts` still ends the loop.
       const isLastAttempt = !(attempt + 1 < totalAttempts);
       let isNetworkFailure = false;
+      span?.setAttributes({ 'fetchcustom.attempts': attempt + 1 });
       let method = requestMethod(input, init);
       try {
         // The body of a Request can only be sent once, so keep the original
@@ -546,6 +679,16 @@ export class FetchCustom {
           };
         }
 
+        if (this.csrf) {
+          initOptions = await withCsrfToken(
+            this.csrf,
+            this.baseURL,
+            method,
+            requestInput,
+            initOptions,
+          );
+        }
+
         // Following a redirect could leave baseURL with the body and custom
         // headers of the request, so hand the 3xx back as an error instead.
         if (!this.allowAbsoluteUrls && initOptions?.redirect === undefined) {
@@ -592,6 +735,11 @@ export class FetchCustom {
         );
         if (delay === undefined) return outcome;
 
+        span?.addEvent('fetchcustom.retry', {
+          'fetchcustom.retry.count': attempt + 1,
+          'fetchcustom.retry.delay_ms': Math.round(delay),
+          'error.type': errorType(outcome),
+        });
         await sleep(delay, callerSignal);
         if (callerSignal?.aborted) {
           const aborted = failedOutcome(callerSignal.reason);

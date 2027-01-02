@@ -1,3 +1,4 @@
+import { trace } from '@opentelemetry/api';
 import { describe, it } from 'vitest';
 import { FetchCustom } from '../src/index.js';
 
@@ -57,5 +58,13 @@ describe('fetchCustom body types', () => {
     api.put('/', user, { method: 'POST' });
     // @ts-expect-error the method is fixed
     api.delete('/', { method: 'POST' });
+  });
+
+  it('should accept an OpenTelemetry tracer and csrf options', () => {
+    new FetchCustom({ tracer: trace.getTracer('app') });
+    new FetchCustom({ csrf: { token: () => undefined } });
+    new FetchCustom({ csrf: { token: async () => 'x', headerName: 'X' } });
+    // @ts-expect-error the token is a function, as it can change
+    new FetchCustom({ csrf: { token: 'x' } });
   });
 });
