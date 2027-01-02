@@ -22,6 +22,7 @@
   },
   "scripts": {
     "test": "vitest run && tsc -p tsconfig.test.json",
+    "fuzz": "FUZZ_RUNS=${FUZZ_RUNS:-20000} vitest run test/fuzz.spec.ts",
     "build": "tsc",
     "check-format": "prettier --check \"{src,test}/**/*.{ts,tsx,js,jsx}\"",
     "ci": "pnpm run build && pnpm run check-format && pnpm run test",
@@ -40,6 +41,7 @@
     "@changesets/cli": "^2.31.1",
     "@opentelemetry/api": "1.9.1",
     "@types/node": "^22.20.8",
+    "fast-check": "^5.0.1",
     "fast-json-stringify": "^7.4.2",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3",
