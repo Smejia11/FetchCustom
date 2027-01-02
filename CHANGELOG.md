@@ -1,5 +1,17 @@
 # fetchcustom
 
+## 5.3.0
+
+### Minor Changes
+
+- c3fb307: feat: add the `csrf` option
+
+  Sends a CSRF token in the requests that may change data, and only to URLs inside `baseURL`. Your server has to check it. In a browser, `baseURL` can also be relative to the page, like `/api`.
+
+- c3fb307: feat: add the `tracer` option for OpenTelemetry
+
+  Groups all the attempts of a call in one span and records each retry. It takes a tracer of `@opentelemetry/api` and adds no dependencies.
+
 ## 5.2.0
 
 ### Minor Changes
