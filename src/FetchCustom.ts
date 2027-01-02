@@ -143,12 +143,19 @@ function isNativeNetworkError(error: unknown): boolean {
   );
 }
 
+/**
+ * Joins the signals into one. `AbortSignal.any` links to its sources weakly,
+ * so a signal reused for many requests (a server-wide shutdown signal, say)
+ * does not keep a listener of every request. The manual forwarding used on
+ * runtimes without it adds real listeners, which stay until the source aborts.
+ */
 function combineSignals(
   signals: Array<AbortSignal | null | undefined>,
 ): AbortSignal | undefined {
   const valid = signals.filter((signal): signal is AbortSignal => !!signal);
   if (valid.length === 0) return undefined;
   if (valid.length === 1) return valid[0];
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(valid);
 
   const controller = new AbortController();
   for (const signal of valid) {

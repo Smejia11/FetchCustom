@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { getEventListeners } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { format } from 'node:util';
 import { gzipSync } from 'node:zlib';
@@ -438,6 +439,94 @@ describe('FetchCustom', () => {
     );
     expect(result.isAbortError).equal(true);
     expect(result.fetchTimeMs).toBeLessThan(1500);
+  });
+
+  describe('the signal of a request with a timeout', () => {
+    // The caller's signal is joined with the timeout one. A signal reused
+    // for many requests (a shutdown signal, say) must not collect a listener
+    // per request: `AbortSignal.any` links to it weakly.
+    const listenersOn = (signal: AbortSignal) =>
+      getEventListeners(signal, 'abort').length;
+    const withoutSignalAny = async (run: () => Promise<void>) => {
+      const any = AbortSignal.any;
+      Object.defineProperty(AbortSignal, 'any', {
+        value: undefined,
+        configurable: true,
+      });
+      try {
+        await run();
+      } finally {
+        Object.defineProperty(AbortSignal, 'any', {
+          value: any,
+          configurable: true,
+        });
+      }
+    };
+
+    it('should not keep listeners on the signal after the request', async () => {
+      const controller = new AbortController();
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        timeout: 3000,
+        retry: { attempts: 3, delayMs: 1 },
+      });
+      const result = await instance.get(`${base}always-fails`, {
+        signal: controller.signal,
+      });
+      expect(local.requestCount).toEqual(3);
+      expect(result.response.status).toEqual(503);
+      expect(listenersOn(controller.signal)).toEqual(0);
+    });
+
+    it('should still be aborted by the signal during the wait for a retry', async () => {
+      const controller = new AbortController();
+      const instance = new FetchCustom({
+        isShowLogsFetch: false,
+        timeout: 3000,
+        retry: { attempts: 3, delayMs: 200 },
+      });
+      setTimeout(() => controller.abort(), 50);
+      const result = await instance.get(`${base}always-fails`, {
+        signal: controller.signal,
+      });
+      expect(result.isAbortError).equal(true);
+      expect(local.requestCount).toEqual(1);
+    });
+
+    it('should still be aborted while reading the body', async () => {
+      // Headers at once, the end of the body much later.
+      const url = local.mockResponse((res: http.ServerResponse) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.write('{"a":');
+        const timer = setTimeout(() => res.end('1}'), 5000);
+        res.on('close', () => clearTimeout(timer));
+      });
+      const controller = new AbortController();
+      const instance = new FetchCustom({ timeout: 3000 });
+      const result = await instance.fetchCustom(url, {
+        signal: controller.signal,
+      });
+      expect(result.ok).equal(true);
+      setTimeout(() => controller.abort(), 50);
+      const { error } = await result.toText();
+      expect(error).toBeInstanceOf(DOMException);
+      expect(error?.name).toEqual('AbortError');
+    });
+
+    it('should join the signals without AbortSignal.any too', async () => {
+      await withoutSignalAny(async () => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), 50);
+        const result = await new FetchCustom({
+          isShowLogsFetch: false,
+          timeout: 3000,
+        }).fetchCustom(`${base}json-type-time-out`, {
+          signal: controller.signal,
+        });
+        expect(result.isAbortError).equal(true);
+        expect(result.fetchTimeMs).toBeLessThan(1500);
+      });
+    });
   });
 
   describe('retrying a request with a one-shot body', () => {
