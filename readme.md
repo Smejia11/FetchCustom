@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Smejia11/FetchCustom/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Smejia11/FetchCustom/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Smejia11/FetchCustom/actions/workflows/github-code-scanning/codeql/badge.svg?branch=master)](https://github.com/Smejia11/FetchCustom/actions/workflows/github-code-scanning/codeql)
+[![Fuzz tested](https://img.shields.io/badge/fuzz_tested-fast--check-1d6b4a)](#how-it-is-tested)
 
 ## Introduction
 
@@ -26,6 +27,7 @@
 - **Optional Key Stripping**: Recursively remove `__proto__`/`constructor`/`prototype` keys from object/array bodies before serializing them.
 - **Optional Key Rejection**: Fail when a response brings a `__proto__` key that could change a prototype.
 - **Custom Dispatcher**: Plug in a Node/undici `Agent` to tune keep-alive/connection pooling, either as a per-instance default or per call.
+- **Fuzz tested**: The security checks, logs, retries and parsing are tested with thousands of unusual inputs. See [how it is tested](#how-it-is-tested).
 
 ## Requirements
 
