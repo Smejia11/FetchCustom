@@ -1,5 +1,20 @@
 # fetchcustom
 
+## 5.0.0
+
+### Major Changes
+
+- be266d9: feat!: return failed requests as `error`, and make `fast-json-stringify` optional
+
+  - **Breaking:** `toJson()`, `toText()` and `toBlob()` return the failure as `error` when the request failed (HTTP error status, network error, timeout...). Before, they returned the body of the error response as `data`, so a failure could pass for a success. Read that body with `result.response`. Their return type is now a union, so checking `error` narrows `data`.
+  - **Breaking:** `fast-json-stringify` is now an optional peer dependency. Install it yourself to use `bodySchema`. The package has no other dependencies.
+
+  See "Migrating from 4.x to 5.x" in the readme.
+
+- b28bc8b: feat!: require Node.js 22 or later
+
+  **Breaking:** Node.js 18 and 20, which no longer receive security updates, are not supported anymore. On older versions of Node.js, keep using `fetchcustom-vsm@4`.
+
 ## 4.1.0
 
 ### Minor Changes
