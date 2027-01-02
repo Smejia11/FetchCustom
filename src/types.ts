@@ -80,6 +80,13 @@ export interface FetchCustomOptions {
    * inputs are used as they are. It must not include a query string.
    */
   baseURL?: string | URL;
+  /**
+   * Set it to `false` to only accept relative strings that stay inside
+   * `baseURL`. Absolute URLs, `URL` and `Request` inputs, and paths that leave
+   * it (`../admin`) then fail without sending anything. `true` by default.
+   * Redirects and the URL returned by a request interceptor are not checked.
+   */
+  allowAbsoluteUrls?: boolean;
   /** Log every request's duration and errors to the console. Off by default. */
   isShowLogsFetch?: boolean;
   timeout?: number;

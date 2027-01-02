@@ -123,7 +123,30 @@ const created = await api.post('/users', { name: 'Ada' });
 
 `get(input, init?)` and `post(input, body?, init?)` return the same `FetchResult` as `fetchCustom` and accept the same options. Use `fetchCustom` for any other method.
 
-`baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are, so don't pass untrusted input as the URL: it could send your request, and the headers your interceptors add, to another server.
+`baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are.
+
+#### Untrusted input in the URL
+
+Be careful when part of the URL comes from a user:
+
+- An absolute URL ignores `baseURL`, so it could send your request, and the headers your interceptors add, to another server.
+- `..` can leave the path of `baseURL`: with the example above, `../admin` goes to `https://api.example.com/admin`.
+
+Encode every value you put in the URL, and set `allowAbsoluteUrls: false` to reject both cases:
+
+```typescript
+const api = new FetchCustom({
+  baseURL: 'https://api.example.com/v1',
+  allowAbsoluteUrls: false,
+});
+
+await api.get(`/users/${encodeURIComponent(id)}`);
+
+const { error } = await (await api.get('../admin')).toJson();
+// error: The URL is outside baseURL. Nothing was sent.
+```
+
+With `allowAbsoluteUrls: false`, only strings relative to `baseURL` are accepted, not `URL` or `Request` objects. It checks that the request stays inside `baseURL`, not which path it reaches there: `/users/../orders` is still accepted, and `encodeURIComponent` does not change an `id` that is exactly `..`, so validate the format of your values too. Redirects and the URL returned by a request interceptor are not checked.
 
 ### Timeout
 

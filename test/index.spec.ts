@@ -921,4 +921,73 @@ describe('FetchCustom', () => {
       expect(local.requestCount).toEqual(4);
     });
   });
+
+  describe('allowAbsoluteUrls: false', () => {
+    const v1 = 'https://api.example.com/v1';
+    const send = async (
+      input: string | URL | Request,
+      baseURL: string | undefined = v1,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response('ok'));
+      const fetcher = new FetchCustom({
+        baseURL,
+        allowAbsoluteUrls: false,
+        retry: { attempts: 3, delayMs: 1, retryOn: () => true },
+      });
+      const { error } = await (await fetcher.fetchCustom(input)).toText();
+      const calls = fetchSpy.mock.calls.length;
+      fetchSpy.mockRestore();
+      return { error: error as ResponseError | undefined, calls };
+    };
+
+    it.each([
+      'https://evil.example/x',
+      'HTTPS://evil.example/x',
+      `${v1}/users`,
+      'data:,x',
+      '../admin',
+      '..',
+      '/../admin',
+      '%2e%2e/admin',
+      '.%2E/admin',
+      '..\\admin',
+      '.\t./admin',
+      'users/../../admin',
+      // Shares the prefix of the base path, but it is a different one.
+      '../v1-private',
+      new URL(`${v1}/users`),
+      new Request(`${v1}/users`),
+    ])('should reject %s without sending it', async (input) => {
+      const { error, calls } = await send(input);
+      expect(error?.statusText).toEqual('RequestError');
+      expect(error?.message).toContain('allowAbsoluteUrls: false');
+      expect(calls).toEqual(0);
+    });
+
+    it.each([
+      '/users',
+      'users?next=https://x.example/../..',
+      'users/../orders',
+      '//evil.example',
+      '',
+      '?page=2',
+    ])('should accept "%s"', async (input) => {
+      for (const baseURL of [v1, `${v1}/`, 'https://api.example.com']) {
+        const { error, calls } = await send(input, baseURL);
+        expect(error).toBeUndefined();
+        expect(calls).toEqual(1);
+      }
+    });
+
+    it('should report a missing or malformed baseURL', async () => {
+      const fetcher = new FetchCustom({ allowAbsoluteUrls: false });
+      const { error } = await (await fetcher.get('/users')).toJson();
+      expect(error?.message).toContain('needs a baseURL');
+      const malformed = await send('/users', 'api.example.com');
+      expect(malformed.error?.statusText).toEqual('RequestError');
+      expect(malformed.calls).toEqual(0);
+    });
+  });
 });

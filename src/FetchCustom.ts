@@ -184,6 +184,27 @@ function resolveInput(input: RequestInfo, baseURL?: string): RequestInfo {
   return `${baseURL.replace(/\/+$/, '')}/${input.replace(/^\/+/, '')}`;
 }
 
+/** Fails unless `input` is relative and stays inside `baseURL`. */
+function assertInsideBaseURL(input: RequestInfo, baseURL?: string): void {
+  if (!baseURL) {
+    throw new Error('allowAbsoluteUrls: false needs a baseURL');
+  }
+  if (typeof input !== 'string' || ABSOLUTE_URL.test(input)) {
+    throw new Error('Absolute URLs are not allowed (allowAbsoluteUrls: false)');
+  }
+  // Compare parsed URLs: parsing is what resolves `..` and `%2e%2e`.
+  const base = new URL(baseURL);
+  const target = new URL(resolveInput(input, baseURL) as string);
+  const basePath = base.pathname.replace(/\/+$/, '');
+  const isInside =
+    target.origin === base.origin &&
+    (target.pathname === basePath ||
+      target.pathname.startsWith(`${basePath}/`));
+  if (!isInside) {
+    throw new Error('The URL is outside baseURL (allowAbsoluteUrls: false)');
+  }
+}
+
 function requestMethod(
   input: RequestInfo,
   init?: FetchCustomRequestInit,
@@ -324,6 +345,7 @@ export class FetchCustom {
   private stripDangerousKeysOption: boolean;
   private defaultDispatcher?: unknown;
   private baseURL?: string;
+  private allowAbsoluteUrls: boolean;
 
   constructor(options?: FetchCustomOptions) {
     this.fetchCustom = this.fetchCustom.bind(this);
@@ -336,6 +358,7 @@ export class FetchCustom {
     this.stripDangerousKeysOption = options?.stripDangerousKeys ?? false;
     this.defaultDispatcher = options?.dispatcher;
     this.baseURL = options?.baseURL?.toString();
+    this.allowAbsoluteUrls = options?.allowAbsoluteUrls ?? true;
   }
 
   public get _isShowLogsFetch(): boolean {
@@ -360,14 +383,26 @@ export class FetchCustom {
   ): Promise<FetchResult> {
     const start = Date.now();
     try {
-      const outcome = await this.request(
-        resolveInput(input, this.baseURL),
-        init,
-      );
+      const outcome =
+        this.rejectedInput(input) ??
+        (await this.request(resolveInput(input, this.baseURL), init));
       return new FetchResult(outcome, Date.now() - start);
     } finally {
       if (this.isShowLogsFetch)
         console.log(`Fetch took ${Date.now() - start} ms`);
+    }
+  }
+
+  /** The failure of an input that `allowAbsoluteUrls: false` forbids. */
+  private rejectedInput(input: RequestInfo): FetchOutcome | undefined {
+    if (this.allowAbsoluteUrls) return undefined;
+    try {
+      assertInsideBaseURL(input, this.baseURL);
+      return undefined;
+    } catch (error) {
+      const outcome = failedOutcome(error);
+      this.logFailure(outcome);
+      return outcome;
     }
   }
 
