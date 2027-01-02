@@ -95,7 +95,7 @@ export interface CsrfOptions {
 export interface TracerSpan {
   setAttributes(attributes: Record<string, string | number>): unknown;
   addEvent(name: string, attributes: Record<string, string | number>): unknown;
-  setStatus(status: { code: number }): unknown;
+  setStatus(status: { code: number; message?: string }): unknown;
   end(): void;
 }
 

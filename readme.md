@@ -37,7 +37,7 @@ npm i fetchcustom-vsm
 import { FetchCustom } from 'fetchcustom-vsm';
 ```
 
-A `FetchCustom` only holds configuration. Each `fetchCustom` call returns its own `FetchResult` with everything about that request (`response`, `fetchTimeMs`, `isTimeoutError`, `showResponseErrorClass()`, `toJson()`...), so you can create one instance and reuse it, also for concurrent requests:
+A `FetchCustom` only holds configuration. Each `fetchCustom` call returns its own `FetchResult` with everything about that request (`ok`, `error`, `response`, `fetchTimeMs`, `isTimeoutError`, `toJson()`...), so you can create one instance and reuse it, also for concurrent requests:
 
 ```typescript
 const [users, posts] = await Promise.all([
@@ -69,6 +69,21 @@ makeRequest();
 ```
 
 `error` covers every way the call can fail: an HTTP error status, a network error, a timeout, an invalid request or a body that can't be parsed. If `error` is not set, `data` is the body of a successful response.
+
+#### `ok` and `error`
+
+If you only need to know whether the request worked, you don't have to read the body:
+
+```typescript
+const result = await fetcher.fetchCustom('https://api.example.com/users/1', {
+  method: 'DELETE',
+});
+if (!result.ok) {
+  console.error(result.error?.status, result.error?.message);
+}
+```
+
+`ok` is `true` when the server answered with a 2xx status. Otherwise, `error` is a `ResponseError`, the same one `showResponseErrorClass()` and `toJson()` return. Its `type` says what went wrong in a few fixed values (`'404'`, `'NetworkError'`, `'TimeoutError'`...), and its `cause` is the original error, if there was one. They don't look at the body: with `ok` being `true`, `toJson()` can still return an `error` if the body is not valid JSON.
 
 #### `toJson<T>(): Promise<{ data: T | undefined; error: Error | undefined }>`
 
@@ -134,7 +149,7 @@ const deleted = await api.delete('/users/1');
 
 They return the same `FetchResult` as `fetchCustom` and accept the same options. The last column only matters if you configure [`retry`](#retry). If an API needs a body in a `DELETE`, pass it in the options: `api.delete('/users', { body: { ids: [1, 2] } })`. Use `fetchCustom` for any other method.
 
-A successful `DELETE`, `PUT` or `PATCH` often has an empty body (`204 No Content`), which is not valid JSON, so `toJson()` returns an `error`. To know whether the request worked, check `result.showResponseErrorClass()`, or read the body with `toText()`.
+A successful `DELETE`, `PUT` or `PATCH` often has an empty body (`204 No Content`), which is not valid JSON, so `toJson()` returns an `error`. To know whether the request worked, check `result.ok`, or read the body with `toText()`.
 
 `baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are.
 
@@ -193,7 +208,7 @@ await api.get('/users'); // without it
 
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
 - When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
-- `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
+- `result.error` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
 - Validate `data` before trusting it: the type in `toJson<T>()` is not checked at runtime.
 
 ### Timeout
@@ -250,7 +265,7 @@ RESPONSE_FETCH_ERR GET https://api.example.com/users?*** -> 401 Unauthorized
 Fetch took 35 ms
 ```
 
-Logs leave out what may be secret: the user, password, query string and fragment of the URL, headers, bodies and error messages. The path is logged, so don't put secrets in it. For the full details of a failure, use `showResponseErrorClass()`.
+Logs leave out what may be secret: the user, password, query string and fragment of the URL, headers, bodies and error messages. The path is logged, so don't put secrets in it. For the full details of a failure, use `result.error`.
 
 ### OpenTelemetry
 
@@ -277,14 +292,33 @@ FetchCustom GET          fetchcustom.attempts=2
 
 Each call creates one span, which ends when the response headers arrive:
 
-| Attribute                                           | Value                                                                 |
-| --------------------------------------------------- | --------------------------------------------------------------------- |
-| `http.request.method`, `server.address`, `url.path` | What was requested, before interceptors                               |
-| `http.response.status_code`                         | Only if the server answered                                           |
-| `error.type`                                        | The status code, or `NetworkError`, `TimeoutError`, `RequestError`... |
-| `fetchcustom.attempts`                              | How many times it was sent                                            |
+| Attribute                                           | Value                                                                                                                                        |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `http.request.method`, `server.address`, `url.path` | What was requested, before interceptors                                                                                                      |
+| `http.response.status_code`                         | Only if the server answered                                                                                                                  |
+| `error.type`                                        | Only if the call failed: the status (`503`), `NetworkError`, `TimeoutError`, `AbortError`, `SecurityError`, `DOMException` or `RequestError` |
+| `fetchcustom.attempts`                              | How many times it was sent                                                                                                                   |
 
-Each retry adds a `fetchcustom.retry` event with `fetchcustom.retry.count`, `fetchcustom.retry.delay_ms` and the `error.type` that caused it.
+Each retry adds a `fetchcustom.retry` event with `fetchcustom.retry.count`, `fetchcustom.retry.delay_ms` and `fetchcustom.retry.reason`, the type of the error that caused it.
+
+Errors follow the [semantic conventions of OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status):
+
+| The call ended with                        | Span status                                              |
+| ------------------------------------------ | -------------------------------------------------------- |
+| 2xx, or a 3xx that was not followed        | Unset                                                    |
+| 4xx or 5xx                                 | `Error`                                                  |
+| A network error                            | `Error`, described by its code, such as `ECONNREFUSED`   |
+| A timeout or an invalid request            | `Error`                                                  |
+| A request you cancelled with your `signal` | Unset, as it was on purpose                              |
+| Success after a retry                      | Unset, as the failed attempts are not errors of the call |
+
+The message of an error is left out, as it may hold secrets. To record the failure yourself, `result.error.type` has the same value as `error.type`, and `result.error.cause` the original error:
+
+```typescript
+if (!result.ok) {
+  failures.add(1, { 'error.type': result.error?.type }); // a counter of yours
+}
+```
 
 This span has no query string, headers, bodies or error messages. The path is included, so don't put secrets in it. **The official instrumentation does record the query string**: if yours may hold secrets, hide it there with its `requestHook`:
 
@@ -367,7 +401,7 @@ await fetcher.fetchCustom('https://api.example.com/data', {
 
 This is off by default, since it would otherwise reject a legitimate field that happens to be named `constructor` (e.g. a car's `constructor: 'Ford'`). It only protects the receiving server against its own unsafe merge of the body — it is not a substitute for sanitizing that server's input, and it has nothing to do with XSS: this library sends bytes over HTTP, it does not render anything into a DOM, so escaping HTML/script content here would only corrupt legitimate payloads (code snippets, HTML content, etc.) without preventing XSS, which must be handled at the point where data is rendered.
 
-When enabled, it also caps how deep it will recurse into the body (20 levels). A body nested past that limit — or a circular reference, which keeps increasing the depth on every pass instead of terminating — makes `fetchCustom` fail with a `ResponseError` you can inspect via `showResponseErrorClass()`, instead of recursing indefinitely and blocking the event loop or overflowing the stack.
+When enabled, it also caps how deep it will recurse into the body (20 levels). A body nested past that limit — or a circular reference, which keeps increasing the depth on every pass instead of terminating — makes `fetchCustom` fail with a `ResponseError` you can inspect in `result.error`, instead of recursing indefinitely and blocking the event loop or overflowing the stack.
 
 ### Tuning keep-alive with a custom dispatcher
 
@@ -395,13 +429,12 @@ You can also override it for a single call by passing `dispatcher` directly to `
 If the fetch request returns a non-OK status (HTTP status code outside the 2xx range), `fetchCustom` does not throw: the result it returns holds a `ResponseError`, with details such as `status`, `statusText`, `url` and `headers`. Network errors, timeouts and invalid requests are reported the same way.
 
 ```typescript
-const response = await fetcher.fetchCustom('https://api.example.com/data');
-const error = response.showResponseErrorClass();
-if (error) {
-  console.error(error.status, error.statusText);
+const result = await fetcher.fetchCustom('https://api.example.com/data');
+if (result.error) {
+  console.error(result.error.status, result.error.statusText);
   // `toJson()` returns this same error. To read what the server sent with it,
   // use the native response:
-  const details = await response.response.json();
+  const details = await result.response.json();
 }
 ```
 

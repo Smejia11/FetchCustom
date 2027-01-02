@@ -1449,7 +1449,7 @@ describe('FetchCustom', () => {
         name: string;
         attributes: Attributes;
         events: [string, Attributes][];
-        status?: number;
+        status?: { code: number; message?: string };
         ended: number;
       }[] = [];
       const tracer: Tracer = {
@@ -1464,7 +1464,7 @@ describe('FetchCustom', () => {
           return fn({
             setAttributes: (added) => Object.assign(span.attributes, added),
             addEvent: (...event) => span.events.push(event),
-            setStatus: ({ code }) => (span.status = code),
+            setStatus: (status) => (span.status = status),
             end: () => void span.ended++,
           }) as ReturnType<typeof fn>;
         },
@@ -1504,13 +1504,13 @@ describe('FetchCustom', () => {
         'fetchcustom.attempts': 3,
         'error.type': status,
       });
-      expect(span?.status).toEqual(SpanStatusCode.ERROR);
+      expect(span?.status).toEqual({ code: SpanStatusCode.ERROR });
       const event = (count: number) => [
         'fetchcustom.retry',
         {
           'fetchcustom.retry.count': count,
           'fetchcustom.retry.delay_ms': 2,
-          'error.type': status,
+          'fetchcustom.retry.reason': status,
         },
       ];
       expect(span?.events).toEqual([event(1), event(2)]);
@@ -1531,6 +1531,90 @@ describe('FetchCustom', () => {
       expect(spans[1]?.attributes['error.type']).toEqual('NetworkError');
     });
 
+    const endedWith = async (
+      outcome: Response | (() => Promise<Response>),
+      init?: FetchCustomRequestInit,
+      options?: FetchCustomOptions,
+    ) => {
+      const { tracer, spans } = createTracer();
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () =>
+          outcome instanceof Response ? outcome : outcome(),
+        );
+      const fetcher = new FetchCustom({ tracer, ...options });
+      const result = await fetcher.fetchCustom('https://example.com', init);
+      fetchSpy.mockRestore();
+      const { status, attributes } = spans[0]!;
+      return { status, type: attributes['error.type'], result, attributes };
+    };
+    const error = { code: SpanStatusCode.ERROR };
+
+    it.each([
+      [204, undefined, undefined],
+      [304, undefined, undefined],
+      [307, undefined, undefined],
+      [404, error, '404'],
+      [503, error, '503'],
+    ])('should follow the convention for a %i', async (code, status, type) => {
+      const span = await endedWith(new Response(null, { status: code }));
+      expect(span).toMatchObject({ status, type });
+      expect(span.attributes['http.response.status_code']).toEqual(code);
+    });
+
+    it('should not report a cancelled request as an error', async () => {
+      for (const reason of [undefined, 'not needed', new Error('x'), null]) {
+        const signal = AbortSignal.abort(reason);
+        const reject = () => Promise.reject(signal.reason);
+        const { status, type, result } = await endedWith(reject, { signal });
+        expect({ status, type }).toEqual({
+          status: undefined,
+          type: undefined,
+        });
+        expect(result.ok).toBe(false);
+      }
+    });
+
+    it('should report a timeout as an error', async () => {
+      const timeout = new DOMException('x', 'TimeoutError');
+      const reject = () => Promise.reject(timeout);
+      const own = await endedWith(reject);
+      expect(own).toMatchObject({ status: error, type: 'TimeoutError' });
+      const signal = AbortSignal.abort(timeout);
+      const callers = await endedWith(reject, { signal });
+      expect(callers).toMatchObject({ status: error, type: 'TimeoutError' });
+    });
+
+    it('should describe a network error only by its code', async () => {
+      const fail = (code: string) => () =>
+        Promise.reject(
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('SECRET'), { code }),
+          }),
+        );
+      const refused = await endedWith(fail('ECONNREFUSED'));
+      expect(refused.type).toEqual('NetworkError');
+      expect(refused.status).toEqual({ ...error, message: 'ECONNREFUSED' });
+      const odd = await endedWith(fail('a SECRET'));
+      expect(odd.status).toEqual(error);
+    });
+
+    it('should not leave an error in a call a retry fixed', async () => {
+      const { tracer, spans } = createTracer();
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response('ok'));
+      const retry = { attempts: 2, delayMs: 1 };
+      await new FetchCustom({ tracer, retry }).get('https://example.com');
+      fetchSpy.mockRestore();
+      expect(spans[0]?.status).toBeUndefined();
+      expect(JSON.stringify(spans[0])).not.toContain('error.type');
+      expect(spans[0]?.events[0]?.[1]['fetchcustom.retry.reason']).toEqual(
+        '503',
+      );
+    });
+
     it('should not record secrets', async () => {
       const { tracer, spans } = createTracer();
       const fetcher = new FetchCustom({
@@ -1549,6 +1633,61 @@ describe('FetchCustom', () => {
         attributes: { 'http.request.method': '_OTHER' },
       });
       for (const span of spans) expect(span.ended).toEqual(1);
+    });
+  });
+
+  describe('ok and error', () => {
+    it('should be ok without an error on success', async () => {
+      const result = await new FetchCustom().get(`${base}json-type`);
+      expect(result.ok).toBe(true);
+      expect(result.error).toBeUndefined();
+    });
+
+    it('should be ok on a 204, which has no JSON to parse', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const result = await new FetchCustom().delete('https://example.com/1');
+      fetchSpy.mockRestore();
+      expect(result.ok).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect((await result.toJson()).error).toBeInstanceOf(SyntaxError);
+      // Failing to parse the body does not change how the request went.
+      expect(result.ok).toBe(true);
+    });
+
+    it.each([
+      ['an HTTP error', () => `${base}json-type-400-status`, 400],
+      ['a request that never left', () => 'not a url', 500],
+    ])('should not be ok on %s', async (_name, url, status) => {
+      const result = await new FetchCustom().get(url());
+      expect(result.ok).toBe(false);
+      expect(result.error).toBeInstanceOf(ResponseError);
+      expect(result.error?.status).toEqual(status);
+      expect(result.error).toBe(result.showResponseErrorClass());
+      expect((await result.toJson()).error).toBe(result.error);
+    });
+  });
+
+  describe('error.type and error.cause', () => {
+    it.each([
+      [new DOMException('x', 'AbortError'), 'AbortError'],
+      [new DOMException('x', 'user 123'), 'DOMException'],
+      [new TypeError('fetch failed'), 'NetworkError'],
+      [new Error('x'), 'RequestError'],
+    ])('should keep the cause of %s', async (cause, type) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(cause);
+      const { error } = await new FetchCustom().get('https://example.com');
+      fetchSpy.mockRestore();
+      expect(error?.type).toEqual(type);
+      expect(error?.cause).toBe(cause);
+    });
+
+    it('should be the status on an HTTP error, without a cause', async () => {
+      const url = `${base}json-type-400-status`;
+      const { error } = await new FetchCustom().get(url);
+      expect(error?.type).toEqual('400');
+      expect(error).not.toHaveProperty('cause');
     });
   });
 });
