@@ -1,5 +1,17 @@
 # fetchcustom
 
+## 5.2.0
+
+### Minor Changes
+
+- 32ead18: feat: add `put()`, `patch()` and `delete()`
+
+  - `put(input, body?, init?)`, `patch(input, body?, init?)` and `delete(input, init?)` shortcuts for `fetchCustom`, like `get()` and `post()`.
+
+- 32ead18: fix: keep secrets out of the logs
+
+  With `isShowLogsFetch: true`, a failure is now logged as one line with the method, URL, status and status text. Before, the whole error was logged, including response headers such as `Set-Cookie` and the query string of the URL. The full error is still available with `showResponseErrorClass()`.
+
 ## 5.1.0
 
 ### Minor Changes
