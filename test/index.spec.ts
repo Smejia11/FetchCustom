@@ -6,13 +6,17 @@ import {
   FetchCustom,
   FetchResult,
   ResponseError,
+  ValidationError,
   type FetchCustomOptions,
   type FetchCustomRequestInit,
+  type QueryParams,
+  type StandardSchema,
   type RetryOptions,
   type Tracer,
 } from '../src/index';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import TestServer from './utils/server';
 
 describe('FetchCustom', () => {
@@ -1688,6 +1692,186 @@ describe('FetchCustom', () => {
       const { error } = await new FetchCustom().get(url);
       expect(error?.type).toEqual('400');
       expect(error).not.toHaveProperty('cause');
+    });
+  });
+
+  describe('query', () => {
+    const sentUrl = async (
+      input: string | URL,
+      query?: QueryParams,
+      options?: FetchCustomOptions,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response('{}'));
+      const { error } = await new FetchCustom(options).get(input, { query });
+      const call = fetchSpy.mock.calls[0];
+      fetchSpy.mockRestore();
+      if (call) expect(call[1]).not.toHaveProperty('query');
+      return error ? error.message : String(call?.[0]);
+    };
+    const x = 'https://x.example';
+
+    it.each<[string, QueryParams | undefined, string]>([
+      [
+        '/a',
+        { page: 2, on: false, zero: 0, e: '' },
+        '/a?page=2&on=false&zero=0&e=',
+      ],
+      ['/a', { q: 'a&b=c #ñ/?' }, '/a?q=a%26b%3Dc+%23%C3%B1%2F%3F'],
+      ['/a', { tag: ['x', null, 'y'] }, '/a?tag=x&tag=y'],
+      ['/a', { no: undefined, none: null, empty: [] }, '/a'],
+      ['/a', {}, '/a'],
+      ['/a', undefined, '/a'],
+      ['/a?b=1', { b: 2 }, '/a?b=1&b=2'],
+      ['/a?', { b: 2 }, '/a?b=2'],
+      ['/a#top?x', { b: 2 }, '/a?b=2#top?x'],
+      ['/a', new URLSearchParams('b=1&b=2'), '/a?b=1&b=2'],
+      ['/a', { '../&x': 1 }, '/a?..%2F%26x=1'],
+    ])('should send %s with %o as %s', async (path, query, expected) => {
+      expect(await sentUrl(x + path, query)).toEqual(x + expected);
+      const strict = { baseURL: x, allowAbsoluteUrls: false };
+      expect(await sentUrl(path, query, strict)).toEqual(x + expected);
+    });
+
+    it('should not change the URL object it receives', async () => {
+      const url = new URL(`${x}/a`);
+      expect(await sentUrl(url, { b: 1 })).toEqual(`${x}/a?b=1`);
+      expect(url.href).toEqual(`${x}/a`);
+    });
+
+    it('should add it to baseURL itself', async () => {
+      const options = { baseURL: `${x}/v1` };
+      expect(await sentUrl('', { b: 1 }, options)).toEqual(`${x}/v1?b=1`);
+    });
+
+    it('should reject values it cannot represent, sending nothing', async () => {
+      const wrong = { a: { b: 1 } } as unknown as QueryParams;
+      expect(await sentUrl(x, wrong)).toEqual(`query: "a" can't be an object`);
+      const request = new Request(`${base}json-type`);
+      const result = await new FetchCustom().get(request, { query: { a: 1 } });
+      expect(result.error?.type).toEqual('RequestError');
+      expect(local.requestCount).toEqual(0);
+    });
+
+    it('should add it once when a request is retried', async () => {
+      const urls: string[] = [];
+      const fetcher = new FetchCustom({
+        retry: { attempts: 2, delayMs: 1 },
+        interceptors: {
+          request: (input, init) => {
+            urls.push(String(input));
+            return { input, init };
+          },
+        },
+      });
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response(null, { status: 503 }));
+      await fetcher.get(x, { query: { a: 1 } });
+      fetchSpy.mockRestore();
+      expect(urls).toEqual([`${x}?a=1`, `${x}?a=1`]);
+    });
+
+    it('should not log its values', async () => {
+      const log = vi.spyOn(console, 'log').mockReturnValue();
+      const error = vi.spyOn(console, 'error').mockReturnValue();
+      const fetcher = new FetchCustom({ isShowLogsFetch: true });
+      await fetcher.get(`${base}json-type-400-status`, {
+        query: { token: 'SECRET' },
+      });
+      const lines = [...log.mock.calls, ...error.mock.calls].join();
+      log.mockRestore();
+      error.mockRestore();
+      expect(lines).toContain('?***');
+      expect(lines).not.toContain('SECRET');
+    });
+  });
+
+  describe('toJson with a schema', () => {
+    const resultOf = async (body: string, status = 200) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(body, { status }));
+      const result = await new FetchCustom().get('https://x.example');
+      fetchSpy.mockRestore();
+      return result;
+    };
+    const User = z.object({ id: z.number(), name: z.string() });
+
+    it('should return what the schema returns', async () => {
+      const result = await resultOf('{"id":1,"name":"Ada","extra":true}');
+      const { data, error } = await result.toJson(User);
+      expect(error).toBeUndefined();
+      expect(data).toEqual({ id: 1, name: 'Ada' });
+    });
+
+    it('should support asynchronous schemas and transformations', async () => {
+      const schema = z.string().transform(async (text) => text.length);
+      const { data } = await (await resultOf('"four"')).toJson(schema);
+      expect(data).toEqual(4);
+    });
+
+    it('should return a ValidationError when it does not match', async () => {
+      const result = await resultOf('{"users":[{"id":"1","name":"Ada"}]}');
+      const { data, error } = await result.toJson(
+        z.object({ users: z.array(User) }),
+      );
+      expect(data).toBeUndefined();
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as ValidationError).issues).toHaveLength(1);
+      expect(error?.message).toContain('schema: users.0.id: ');
+      // The request itself worked.
+      expect(result.ok).toBe(true);
+    });
+
+    it('should accept every path of the standard, and shorten it', async () => {
+      const issues = [
+        { message: 'root' },
+        { message: 'nested', path: [{ key: 'a' }, 0] },
+        ...Array.from({ length: 5 }, () => ({ message: 'x' })),
+      ];
+      const schema: StandardSchema = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: () => ({ issues }),
+        },
+      };
+      const { error } = await (await resultOf('1')).toJson(schema);
+      expect(error?.message).toEqual(
+        'The response does not match the schema: root; a.0: nested; x; x; x; and 2 more',
+      );
+    });
+
+    it('should not validate a failed request or an invalid JSON', async () => {
+      const validate = vi.fn();
+      const schema = { '~standard': { version: 1, vendor: 'x', validate } };
+      const failed = await resultOf('{}', 404);
+      const read = await failed.toJson(schema as StandardSchema);
+      expect(read.error).toBe(failed.error);
+      const broken = await resultOf('{');
+      const { error } = await broken.toJson(schema as StandardSchema);
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(validate).not.toHaveBeenCalled();
+    });
+
+    it('should never throw, nor skip a schema that is missing', async () => {
+      const broken: StandardSchema = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: () => {
+            throw new Error('boom');
+          },
+        },
+      };
+      const { error } = await (await resultOf('1')).toJson(broken);
+      expect(error?.message).toEqual('boom');
+      const missing = undefined as unknown as StandardSchema;
+      const read = await (await resultOf('1')).toJson(missing);
+      expect(read.data).toBeUndefined();
+      expect(read.error).toBeInstanceOf(TypeError);
     });
   });
 });

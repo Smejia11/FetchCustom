@@ -10,6 +10,7 @@ import type {
   PatchRequestInit,
   PostRequestInit,
   PutRequestInit,
+  QueryParams,
   RequestInfo,
   RetryOptions,
   Tracer,
@@ -206,6 +207,43 @@ function resolveInput(input: RequestInfo, baseURL?: string): RequestInfo {
     return baseURL + input;
   }
   return `${baseURL.replace(/\/+$/, '')}/${input.replace(/^\/+/, '')}`;
+}
+
+function toSearchParams(query: QueryParams): URLSearchParams {
+  if (query instanceof URLSearchParams) return query;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item === null || item === undefined) continue;
+      // It would be sent as "[object Object]".
+      if (typeof item === 'object') {
+        throw new Error(`query: "${key}" can't be an object`);
+      }
+      params.append(key, String(item));
+    }
+  }
+  return params;
+}
+
+/** Adds `query` to the one `input` may have, before its fragment. */
+function withQuery(input: RequestInfo, query?: QueryParams): RequestInfo {
+  if (!query) return input;
+  if (input instanceof Request) {
+    throw new Error("query can't be used with a Request: add it to its URL");
+  }
+  const params = toSearchParams(query).toString();
+  if (!params) return input;
+  const url = String(input);
+  const hashAt = url.indexOf('#');
+  const end = hashAt === -1 ? url.length : hashAt;
+  const beforeHash = url.slice(0, end);
+  const separator = !beforeHash.includes('?')
+    ? '?'
+    : /[?&]$/.test(beforeHash)
+      ? ''
+      : '&';
+  const complete = `${beforeHash}${separator}${params}${url.slice(end)}`;
+  return input instanceof URL ? new URL(complete) : complete;
 }
 
 /** Parses a URL. In a browser, a relative one is resolved against the page. */
@@ -561,13 +599,25 @@ export class FetchCustom {
 
   async fetchCustom(
     input: RequestInfo,
-    init?: FetchCustomRequestInit,
+    options?: FetchCustomRequestInit,
   ): Promise<FetchResult> {
     const start = Date.now();
     try {
       const url = resolveInput(input, this.baseURL);
-      const send = async (span?: TracerSpan) =>
-        this.rejectedInput(input, init) ?? this.request(url, init, span);
+      // Interceptors get the query in the URL, as it will be sent.
+      const { query, ...rest } = options ?? {};
+      const init = options && rest;
+      const send = async (span?: TracerSpan) => {
+        const rejected = this.rejectedInput(input, init);
+        if (rejected) return rejected;
+        let urlWithQuery: RequestInfo;
+        try {
+          urlWithQuery = withQuery(url, query);
+        } catch (error) {
+          return this.rejected(error, input, init);
+        }
+        return this.request(urlWithQuery, init, span);
+      };
       const outcome = this.tracer
         ? await this.traced(this.tracer, url, init, send)
         : await send();
@@ -620,10 +670,19 @@ export class FetchCustom {
       assertInsideBaseURL(input, this.baseURL);
       return undefined;
     } catch (error) {
-      const outcome = failedOutcome(error);
-      this.logFailure(outcome, input, requestMethod(input, init));
-      return outcome;
+      return this.rejected(error, input, init);
     }
+  }
+
+  /** The outcome of a request that is wrong and was not sent. */
+  private rejected(
+    error: unknown,
+    input: RequestInfo,
+    init?: FetchCustomRequestInit,
+  ): FetchOutcome {
+    const outcome = failedOutcome(error);
+    this.logFailure(outcome, input, requestMethod(input, init));
+    return outcome;
   }
 
   /** Sends a `GET` request. */

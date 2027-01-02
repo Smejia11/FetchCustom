@@ -1,5 +1,10 @@
 export type RequestInfo = string | URL | Request;
 
+export type QueryValue = string | number | bigint | boolean | null | undefined;
+
+export type QueryParams =
+  URLSearchParams | Record<string, QueryValue | readonly QueryValue[]>;
+
 export interface FetchCustomRequestInit extends Omit<RequestInit, 'body'> {
   /**
    * Anything the native `fetch` accepts, or a plain object/array, which is
@@ -7,6 +12,12 @@ export interface FetchCustomRequestInit extends Omit<RequestInit, 'body'> {
    * are accepted too; class instances are not serialized.
    */
   body?: RequestInit['body'] | object;
+  /**
+   * Parameters added, already encoded, to the query string of the URL. An array
+   * repeats its key, and `null` and `undefined` are left out. It can't be used
+   * with a `Request`, which has its URL fixed.
+   */
+  query?: QueryParams;
   /**
    * A fast-json-stringify JSON Schema describing the shape of `body`.
    * When provided, the body is serialized with a compiled fast-json-stringify

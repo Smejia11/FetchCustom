@@ -1,5 +1,17 @@
 import type { ResponseError } from './ResponseError.js';
 import { result } from './Result/result.js';
+import type { StandardSchema } from './StandardSchema.js';
+import { ValidationError } from './ValidationError.js';
+
+/** Either the data or the error, so checking `error` narrows `data`. */
+export type ReadResult<T> =
+  { data: T; error: undefined } | { data: undefined; error: Error };
+
+async function validate(schema: StandardSchema, value: unknown) {
+  const checked = await schema['~standard'].validate(value);
+  if (checked.issues) throw new ValidationError(checked.issues);
+  return checked.value;
+}
 
 /** How a request ended, before it is exposed as a `FetchResult`. */
 export interface FetchOutcome {
@@ -105,9 +117,21 @@ export class FetchResult {
    * Parses the response as JSON. Like `toText` and `toBlob`, it returns the
    * failure as `error` when the request failed, without reading the body: use
    * `response` directly to read what the server sent with the error.
+   *
+   * With a `schema` of Zod, Valibot, ArkType or any other library that follows
+   * Standard Schema, it also checks the body: `data` is what the schema returns
+   * and `error` is a `ValidationError` if the body does not match. Without it,
+   * `T` is not checked.
    */
-  async toJson<T>() {
-    return this.read<T>((response) => response.json());
+  toJson<T>(): Promise<ReadResult<T>>;
+  toJson<T>(schema: StandardSchema<T>): Promise<ReadResult<T>>;
+  async toJson<T>(...args: [] | [StandardSchema<T>]): Promise<ReadResult<T>> {
+    return this.read<T>(async (response) => {
+      const body: unknown = await response.json();
+      // Counts the arguments so that a schema that is `undefined` by mistake
+      // fails instead of skipping the validation.
+      return args.length === 0 ? body : validate(args[0], body);
+    });
   }
 
   async toText<T = string>() {
@@ -120,9 +144,7 @@ export class FetchResult {
 
   private async read<T>(
     readBody: (response: Response) => Promise<unknown>,
-  ): Promise<
-    { data: T; error: undefined } | { data: undefined; error: Error }
-  > {
+  ): Promise<ReadResult<T>> {
     if (this.error) return { data: undefined, error: this.error };
     const [error, data] = await result<T>(
       readBody(
