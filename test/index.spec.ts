@@ -796,4 +796,129 @@ describe('FetchCustom', () => {
     );
     expect(local.requestCount).toEqual(0);
   });
+
+  describe('baseURL', () => {
+    const requestedUrl = async (
+      baseURL: string | URL | undefined,
+      input: string | URL | Request,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response('ok'));
+      await new FetchCustom({ baseURL }).fetchCustom(input);
+      const sent = fetchSpy.mock.calls[0]![0];
+      fetchSpy.mockRestore();
+      return sent instanceof Request ? sent.url : String(sent);
+    };
+    const v1 = 'https://api.example.com/v1';
+
+    it.each([
+      [v1, 'users', `${v1}/users`],
+      [v1, '/users', `${v1}/users`],
+      [`${v1}/`, 'users', `${v1}/users`],
+      [`${v1}/`, '/users?page=2', `${v1}/users?page=2`],
+      [v1, '', v1],
+      [v1, '?page=2', `${v1}?page=2`],
+      // Not an absolute URL: it must not escape to another host.
+      [v1, '//evil.example/x', `${v1}/evil.example/x`],
+      [v1, 'items/a:b', `${v1}/items/a:b`],
+      [
+        v1,
+        'login?next=https://x.example',
+        `${v1}/login?next=https://x.example`,
+      ],
+      [v1, 'https://other.example/x', 'https://other.example/x'],
+      [v1, 'HTTPS://other.example/x', 'HTTPS://other.example/x'],
+      [undefined, 'https://other.example/x', 'https://other.example/x'],
+    ])('should resolve %s + "%s"', async (baseURL, input, expected) => {
+      expect(await requestedUrl(baseURL, input)).toEqual(expected);
+    });
+
+    it('should accept a URL as baseURL', async () => {
+      expect(await requestedUrl(new URL(v1), 'users')).toEqual(`${v1}/users`);
+      const root = new URL('https://api.example.com');
+      expect(await requestedUrl(root, '/users')).toEqual(
+        'https://api.example.com/users',
+      );
+    });
+
+    it('should leave URL and Request inputs alone', async () => {
+      const url = 'https://other.example/x';
+      expect(await requestedUrl(v1, new URL(url))).toEqual(url);
+      expect(await requestedUrl(v1, new Request(url))).toEqual(url);
+    });
+
+    it('should give interceptors the full URL', async () => {
+      const seen: unknown[] = [];
+      const { get } = new FetchCustom({
+        baseURL: base,
+        interceptors: {
+          request: (input, init) => {
+            seen.push(input);
+            return { input, init };
+          },
+        },
+      });
+      await get('/json-type');
+      expect(seen).toEqual([`${base}json-type`]);
+    });
+
+    it('should report a malformed baseURL as an error', async () => {
+      const fetcher = new FetchCustom({ baseURL: 'api.example.com' });
+      const { error } = await (await fetcher.get('/users')).toJson();
+      expect((error as ResponseError).statusText).toEqual('RequestError');
+    });
+  });
+
+  describe('get and post', () => {
+    type Echo = { receivedBody: string; headers: Record<string, string> };
+
+    it('should send a GET', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const { get } = new FetchCustom({ baseURL: base });
+      const result = await get('/json-type', { headers: { 'X-Test': '1' } });
+      const init = fetchSpy.mock.calls[0]?.[1];
+      fetchSpy.mockRestore();
+      expect(init).toMatchObject({ method: 'GET', headers: { 'X-Test': '1' } });
+      expect((await result.toJson()).data).toEqual({ test: 'json' });
+    });
+
+    it('should send a POST with a JSON body', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const { post } = new FetchCustom({ baseURL: base });
+      const result = await post(
+        '/echo',
+        { name: 'Ada' },
+        { headers: { Authorization: 'Bearer x' } },
+      );
+      const method = fetchSpy.mock.calls[0]?.[1]?.method;
+      fetchSpy.mockRestore();
+      const { data } = await result.toJson<Echo>();
+      expect(method).toEqual('POST');
+      expect(data?.receivedBody).toEqual('{"name":"Ada"}');
+      expect(data?.headers['content-type']).toEqual('application/json');
+      expect(data?.headers.authorization).toEqual('Bearer x');
+    });
+
+    it('should send a POST without a body or with a native one', async () => {
+      const { post } = new FetchCustom({ baseURL: base });
+      const empty = await (await post('echo')).toJson<Echo>();
+      expect(empty.data?.receivedBody).toEqual('');
+      const form = new URLSearchParams({ a: '1' });
+      const native = await (await post('echo', form)).toJson<Echo>();
+      expect(native.data?.receivedBody).toEqual('a=1');
+      expect(native.data?.headers['content-type']).toContain('urlencoded');
+    });
+
+    it('should retry a GET but not a POST', async () => {
+      const { get, post } = new FetchCustom({
+        baseURL: base,
+        retry: { attempts: 3, delayMs: 1 },
+      });
+      await get('always-fails');
+      expect(local.requestCount).toEqual(3);
+      await post('always-fails', { a: 1 });
+      expect(local.requestCount).toEqual(4);
+    });
+  });
 });

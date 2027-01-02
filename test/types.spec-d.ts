@@ -35,4 +35,15 @@ describe('fetchCustom body types', () => {
       data.name;
     }
   });
+
+  it('should type get and post', () => {
+    const { get, post } = new FetchCustom({ baseURL: 'https://x.example' });
+    get('/', { headers: { a: 'b' } });
+    post('/', user, { bodySchema: {} });
+    post('/');
+    // @ts-expect-error get sends no body
+    get('/', { body: 'x' });
+    // @ts-expect-error the method is fixed
+    post('/', user, { method: 'PUT' });
+  });
 });

@@ -24,6 +24,15 @@ export interface FetchCustomRequestInit extends Omit<RequestInit, 'body'> {
   dispatcher?: unknown;
 }
 
+/** Options of `get()`, which sets the method and sends no body. */
+export type GetRequestInit = Omit<
+  FetchCustomRequestInit,
+  'method' | 'body' | 'bodySchema'
+>;
+
+/** Options of `post()`, which takes the body as its own argument. */
+export type PostRequestInit = Omit<FetchCustomRequestInit, 'method' | 'body'>;
+
 export interface RetryOptions {
   attempts: number;
   delayMs?: number;
@@ -64,6 +73,13 @@ export interface Interceptors {
 }
 
 export interface FetchCustomOptions {
+  /**
+   * Prepended to every relative string passed as `input`, keeping its own
+   * path: with `https://api.example.com/v1`, both `users` and `/users` go to
+   * `https://api.example.com/v1/users`. Absolute URLs, `URL` and `Request`
+   * inputs are used as they are. It must not include a query string.
+   */
+  baseURL?: string | URL;
   /** Log every request's duration and errors to the console. Off by default. */
   isShowLogsFetch?: boolean;
   timeout?: number;
