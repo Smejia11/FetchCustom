@@ -217,6 +217,19 @@ function requestMethod(
   return method.toUpperCase();
 }
 
+/** The URL without user, password, query values or fragment. */
+function urlForLog(input: RequestInfo): string {
+  try {
+    const url = new URL(input instanceof Request ? input.url : input);
+    // The content of a `data:` URL is the URL itself.
+    if (!/^https?:$/.test(url.protocol)) return `${url.protocol}***`;
+    const query = url.search ? '?***' : '';
+    return `${url.protocol}//${url.host}${url.pathname}${query}`;
+  } catch {
+    return '(invalid URL)';
+  }
+}
+
 /** A stand-in for the response of a request that never got one. */
 function syntheticResponse(
   status: number,
@@ -375,14 +388,21 @@ export class FetchCustom {
 
   isPlainObject = (value: unknown) => isPlainObjectValue(value);
 
-  private logFailure(outcome: FetchOutcome) {
+  /**
+   * Logs which request failed and how, without anything that may be secret:
+   * no headers, no bodies, and no error message, as those of `fetch` can quote
+   * the URL or a header value.
+   */
+  private logFailure(
+    outcome: FetchOutcome,
+    input: RequestInfo,
+    method: string,
+  ) {
     if (!this.isShowLogsFetch) return;
-    const { domException } = outcome;
-    if (domException)
-      console.error(
-        `DOMException: [${domException.name}] ${domException.message}`,
-      );
-    console.error('RESPONSE_FETCH_ERR', outcome.responseError);
+    const { status, statusText } = outcome.response;
+    console.error(
+      `RESPONSE_FETCH_ERR ${/^[A-Z]+$/.test(method) ? method : '(invalid method)'} ${urlForLog(input)} -> ${status} ${statusText}`.trimEnd(),
+    );
   }
 
   async fetchCustom(
@@ -392,7 +412,7 @@ export class FetchCustom {
     const start = Date.now();
     try {
       const outcome =
-        this.rejectedInput(input) ??
+        this.rejectedInput(input, init) ??
         (await this.request(resolveInput(input, this.baseURL), init));
       return new FetchResult(
         outcome,
@@ -406,14 +426,17 @@ export class FetchCustom {
   }
 
   /** The failure of an input that `allowAbsoluteUrls: false` forbids. */
-  private rejectedInput(input: RequestInfo): FetchOutcome | undefined {
+  private rejectedInput(
+    input: RequestInfo,
+    init?: FetchCustomRequestInit,
+  ): FetchOutcome | undefined {
     if (this.allowAbsoluteUrls) return undefined;
     try {
       assertInsideBaseURL(input, this.baseURL);
       return undefined;
     } catch (error) {
       const outcome = failedOutcome(error);
-      this.logFailure(outcome);
+      this.logFailure(outcome, input, requestMethod(input, init));
       return outcome;
     }
   }
@@ -550,7 +573,7 @@ export class FetchCustom {
         return { response: res };
       } catch (error) {
         const outcome = failedOutcome(error, isNetworkFailure);
-        this.logFailure(outcome);
+        this.logFailure(outcome, input, method);
         // Once the caller's signal has aborted no further attempt can succeed.
         if (isLastAttempt || callerSignal?.aborted) return outcome;
         // A stream can't be sent twice: keep the real error instead of
@@ -572,7 +595,7 @@ export class FetchCustom {
         await sleep(delay, callerSignal);
         if (callerSignal?.aborted) {
           const aborted = failedOutcome(callerSignal.reason);
-          this.logFailure(aborted);
+          this.logFailure(aborted, input, method);
           return aborted;
         }
       }

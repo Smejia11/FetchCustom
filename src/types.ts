@@ -98,7 +98,11 @@ export interface FetchCustomOptions {
    * request interceptor is not checked.
    */
   allowAbsoluteUrls?: boolean;
-  /** Log every request's duration and errors to the console. Off by default. */
+  /**
+   * Log every request's duration and failures to the console. Query strings,
+   * headers, bodies and error messages are left out, as they may hold secrets.
+   * Off by default.
+   */
   isShowLogsFetch?: boolean;
   timeout?: number;
   retry?: RetryOptions;

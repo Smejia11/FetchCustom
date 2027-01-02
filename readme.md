@@ -165,7 +165,7 @@ Redirects are not followed either, because they could lead to another server: a 
 
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
 - When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
-- `isShowLogsFetch`, `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't show these errors to your users.
+- `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
 - Validate `data` before trusting it: the type in `toJson<T>()` is not checked at runtime.
 
 ### Timeout
@@ -215,7 +215,14 @@ Use `Infinity` to remove the limit. For large downloads, it is better to read `r
 
 ### Logging
 
-Nothing is logged by default. Pass `isShowLogsFetch: true` to log the duration and errors of every request to the console. Logged errors include the response headers, which may hold sensitive values such as cookies.
+Nothing is logged by default. Pass `isShowLogsFetch: true` to log the duration and failures of every request to the console:
+
+```text
+RESPONSE_FETCH_ERR GET https://api.example.com/users?*** -> 401 Unauthorized
+Fetch took 35 ms
+```
+
+Logs leave out what may be secret: the user, password, query string and fragment of the URL, headers, bodies and error messages. The path is logged, so don't put secrets in it. For the full details of a failure, use `showResponseErrorClass()`.
 
 ### Interceptors
 
