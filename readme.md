@@ -1,6 +1,7 @@
 # FetchCustom README
 
 [![CI](https://github.com/Smejia11/FetchCustom/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Smejia11/FetchCustom/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Smejia11/FetchCustom/actions/workflows/github-code-scanning/codeql/badge.svg?branch=master)](https://github.com/Smejia11/FetchCustom/actions/workflows/github-code-scanning/codeql)
 
 ## Introduction
 
@@ -508,7 +509,7 @@ if (result.error) {
 
 ## How it is tested
 
-Every pull request runs the build, the format check, the type tests and the whole test suite on Node.js 22, 24 and 26.
+Every pull request runs the build, the format check, the type tests and the whole test suite on Node.js 22, 24 and 26. [CodeQL](https://codeql.github.com), the code analysis of GitHub, looks for known kinds of security problems in the code and in the workflows.
 
 The suite includes **fuzz tests**, which use [`fast-check`](https://fast-check.dev) to generate unusual inputs and check what must always be true. Among others:
 
