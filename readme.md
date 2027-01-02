@@ -14,6 +14,8 @@
 - **Timeout**: Cancel a request automatically after a configurable number of milliseconds.
 - **Retry**: Automatically retry failed requests with fixed or exponential backoff.
 - **Response size limit**: Stop reading a body that is too large, 100 MB by default.
+- **CSRF token**: Send it in the requests that change data, and only to your own API.
+- **OpenTelemetry**: Group the attempts of a call in one span, without extra dependencies.
 - **Interceptors**: Hook into a request before it is sent and a response before it is returned.
 - **Optional Fast Serialization**: Serialize the body with a compiled [`fast-json-stringify`](https://github.com/fastify/fast-json-stringify) function when you provide a JSON Schema.
 - **Optional Key Stripping**: Recursively remove `__proto__`/`constructor`/`prototype` keys from object/array bodies before serializing them.
@@ -161,6 +163,32 @@ With `allowAbsoluteUrls: false`, only strings relative to `baseURL` are accepted
 
 Redirects are not followed either, because they could lead to another server: a 3xx response comes back as an `error`, with its target in `result.response.headers.get('location')`. Pass `redirect: 'follow'` in a request to follow them anyway.
 
+#### CSRF token
+
+If your users log in with **cookies** in a browser, another site could make their browser send requests to your API. To prevent it, your server gives each session a secret token and rejects the changes that come without it. `csrf` sends that token:
+
+```typescript
+const api = new FetchCustom({
+  baseURL: 'https://example.com/api', // or just '/api' in a browser
+  csrf: {
+    token: () =>
+      document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')
+        ?.content,
+    headerName: 'X-CSRF-Token', // optional, this is the default
+  },
+});
+
+await api.post('/users', { name: 'Ada' }); // with the token
+await api.get('/users'); // without it
+```
+
+**It protects nothing by itself: your server has to check the token.** Many frameworks already do. You don't need this option if you log in with an `Authorization` header, or for requests between servers.
+
+- The token is sent in every method except `GET`, `HEAD`, `OPTIONS` and `TRACE`, so never change data with those.
+- It is only sent to URLs inside `baseURL`, checked after your interceptors. Other requests are sent without it.
+- Requests with the token don't follow redirects: a 3xx comes back as an `error`, which in a browser has status `0` and no `location`. Pass `redirect: 'follow'` in a request to follow them anyway.
+- `token` is called in every attempt and can return a promise. If it returns nothing, the request is not sent and you get an `error`.
+
 #### Security notes
 
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
@@ -223,6 +251,54 @@ Fetch took 35 ms
 ```
 
 Logs leave out what may be secret: the user, password, query string and fragment of the URL, headers, bodies and error messages. The path is logged, so don't put secrets in it. For the full details of a failure, use `showResponseErrorClass()`.
+
+### OpenTelemetry
+
+The `fetch` of Node.js already has an official instrumentation, [`@opentelemetry/instrumentation-undici`](https://www.npmjs.com/package/@opentelemetry/instrumentation-undici), which creates a span for each request and sends the `traceparent` header. It works with this library as it is.
+
+What it can't know is that several requests are attempts of the same call. Pass a `tracer` to group them:
+
+```typescript
+import { trace } from '@opentelemetry/api';
+
+const api = new FetchCustom({
+  baseURL: 'https://api.example.com/v1',
+  retry: { attempts: 3 },
+  tracer: trace.getTracer('my-app'),
+});
+```
+
+```text
+FetchCustom GET          fetchcustom.attempts=2
+├─ GET                   503
+├─ (event) fetchcustom.retry
+└─ GET                   200
+```
+
+Each call creates one span, which ends when the response headers arrive:
+
+| Attribute                                           | Value                                                                 |
+| --------------------------------------------------- | --------------------------------------------------------------------- |
+| `http.request.method`, `server.address`, `url.path` | What was requested, before interceptors                               |
+| `http.response.status_code`                         | Only if the server answered                                           |
+| `error.type`                                        | The status code, or `NetworkError`, `TimeoutError`, `RequestError`... |
+| `fetchcustom.attempts`                              | How many times it was sent                                            |
+
+Each retry adds a `fetchcustom.retry` event with `fetchcustom.retry.count`, `fetchcustom.retry.delay_ms` and the `error.type` that caused it.
+
+This span has no query string, headers, bodies or error messages. The path is included, so don't put secrets in it. **The official instrumentation does record the query string**: if yours may hold secrets, hide it there with its `requestHook`:
+
+```typescript
+new UndiciInstrumentation({
+  requestHook: (span, request) => {
+    const url = new URL(request.path, request.origin);
+    if (!url.search) return;
+    for (const key of [...url.searchParams.keys()])
+      url.searchParams.set(key, 'REDACTED');
+    span.setAttributes({ 'url.full': url.href, 'url.query': url.search });
+  },
+});
+```
 
 ### Interceptors
 

@@ -81,6 +81,33 @@ export interface Interceptors {
   response?: ResponseInterceptor;
 }
 
+export interface CsrfOptions {
+  /**
+   * Returns the current token, for example from a `<meta>` tag or a cookie. It
+   * is called for every attempt. Without a token the request is not sent.
+   */
+  token: () => string | null | undefined | Promise<string | null | undefined>;
+  /** The header your server reads the token from. `X-CSRF-Token` by default. */
+  headerName?: string;
+}
+
+/** The part of a span of `@opentelemetry/api` that is used. */
+export interface TracerSpan {
+  setAttributes(attributes: Record<string, string | number>): unknown;
+  addEvent(name: string, attributes: Record<string, string | number>): unknown;
+  setStatus(status: { code: number }): unknown;
+  end(): void;
+}
+
+/** The part of a tracer of `@opentelemetry/api` that is used. */
+export interface Tracer {
+  startActiveSpan<F extends (span: TracerSpan) => unknown>(
+    name: string,
+    options: { attributes: Record<string, string | number> },
+    fn: F,
+  ): ReturnType<F>;
+}
+
 export interface FetchCustomOptions {
   /**
    * Prepended to every relative string passed as `input`, keeping its own
@@ -106,6 +133,19 @@ export interface FetchCustomOptions {
   isShowLogsFetch?: boolean;
   timeout?: number;
   retry?: RetryOptions;
+  /**
+   * Sends a CSRF token in the requests that may change data (`POST`, `PUT`,
+   * `PATCH`, `DELETE`...) and go to `baseURL`, which is required. Those do not
+   * follow redirects unless they set their own `redirect`. It protects nothing
+   * by itself: the server has to check the token.
+   */
+  csrf?: CsrfOptions;
+  /**
+   * A tracer of `@opentelemetry/api`. Each call gets a span that groups its
+   * attempts and records the retries. It includes the path of the URL, but no
+   * query string, headers, bodies or error messages.
+   */
+  tracer?: Tracer;
   interceptors?: Interceptors;
   /**
    * When true, recursively strips `__proto__`, `constructor`, and

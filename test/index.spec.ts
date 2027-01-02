@@ -9,7 +9,9 @@ import {
   type FetchCustomOptions,
   type FetchCustomRequestInit,
   type RetryOptions,
+  type Tracer,
 } from '../src/index';
+import { SpanStatusCode } from '@opentelemetry/api';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import TestServer from './utils/server';
 
@@ -1289,6 +1291,264 @@ describe('FetchCustom', () => {
       expect(failures).toHaveLength(1);
       expect(failures[0]).toMatch(/^RESPONSE_FETCH_ERR [^\n]+ -> \d{3}/);
       expect(failures[0]).not.toContain('SECRET');
+    });
+  });
+
+  describe('csrf', () => {
+    const baseURL = 'https://example.com/api';
+    const send = async (
+      method: string,
+      input: string | URL | Request = '/users',
+      options?: FetchCustomOptions,
+      init?: FetchCustomRequestInit,
+    ) => {
+      const sent: { token: string | null; redirect?: string }[] = [];
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (url, sentInit) => {
+          const { headers } = new Request(url, sentInit);
+          const redirect = sentInit?.redirect;
+          sent.push({ token: headers.get('X-CSRF-Token'), redirect });
+          return new Response('ok');
+        });
+      const fetcher = new FetchCustom({
+        baseURL,
+        csrf: { token: () => 'abc' },
+        ...options,
+      });
+      const result = await fetcher.fetchCustom(input, { ...init, method });
+      fetchSpy.mockRestore();
+      return { sent, error: result.showResponseErrorClass() };
+    };
+
+    it.each(['POST', 'PUT', 'PATCH', 'DELETE', 'post'])(
+      'should send the token in a %s and not follow redirects',
+      async (method) => {
+        const { sent } = await send(method);
+        expect(sent).toEqual([{ token: 'abc', redirect: 'manual' }]);
+      },
+    );
+
+    it.each(['GET', 'HEAD', 'OPTIONS'])(
+      'should not send the token in a %s',
+      async (method) => {
+        const { sent } = await send(method);
+        expect(sent).toEqual([{ token: null, redirect: undefined }]);
+      },
+    );
+
+    it.each([
+      'https://evil.example/api/users',
+      'http://example.com/api/users',
+      'https://example.com.evil.example/api',
+      '../other',
+      new URL('https://evil.example/api'),
+      new Request('https://evil.example/api', { method: 'POST' }),
+    ])('should not send the token to %s', async (input) => {
+      const { sent } = await send('POST', input);
+      expect(sent).toEqual([{ token: null, redirect: undefined }]);
+    });
+
+    it('should check the URL and method an interceptor returns', async () => {
+      const csrfFor = (input: string, method: string) =>
+        send('POST', '/users', {
+          interceptors: { request: () => ({ input, init: { method } }) },
+        });
+      const away = await csrfFor('https://evil.example/', 'POST');
+      expect(away.sent[0]?.token).toBeNull();
+      const changed = await csrfFor(`${baseURL}/users`, 'GET');
+      expect(changed.sent[0]?.token).toBeNull();
+      const same = await csrfFor(`${baseURL}/users`, 'DELETE');
+      expect(same.sent[0]?.token).toEqual('abc');
+    });
+
+    it('should keep the headers and options of the request', async () => {
+      const request = new Request(`${baseURL}/users`, {
+        method: 'POST',
+        headers: { 'X-Test': '1' },
+      });
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response('ok'));
+      const csrf = { token: async () => 'abc', headerName: 'X-XSRF' };
+      const fetcher = new FetchCustom({ baseURL, csrf });
+      await fetcher.fetchCustom(request);
+      await fetcher.post('/users', { a: 1 });
+      const headers = fetchSpy.mock.calls.map(
+        ([, init]) => init?.headers as Headers,
+      );
+      fetchSpy.mockRestore();
+      expect(Object.fromEntries(headers[0]!)).toEqual({
+        'x-test': '1',
+        'x-xsrf': 'abc',
+      });
+      expect(Object.fromEntries(headers[1]!)).toEqual({
+        'content-type': 'application/json',
+        'x-xsrf': 'abc',
+      });
+
+      const own = await send('POST', '/users', undefined, {
+        headers: { 'x-csrf-token': 'own' },
+        redirect: 'follow',
+      });
+      expect(own.sent).toEqual([{ token: 'own', redirect: 'follow' }]);
+    });
+
+    it('should not send the request without a token or a baseURL', async () => {
+      for (const token of [undefined, null, '']) {
+        const { sent, error } = await send('POST', '/users', {
+          csrf: { token: () => token },
+        });
+        expect(sent).toEqual([]);
+        expect(error?.message).toContain('did not return a token');
+      }
+      const url = 'https://example.com/api';
+      const { sent, error } = await send('POST', url, { baseURL: undefined });
+      expect(sent).toEqual([]);
+      expect(error?.message).toContain('csrf needs a baseURL');
+    });
+
+    it('should ask for a new token in every attempt', async () => {
+      let count = 0;
+      const { put } = new FetchCustom({
+        baseURL: base,
+        retry: { attempts: 3, delayMs: 1 },
+        csrf: { token: () => `token-${++count}` },
+      });
+      await put('always-fails');
+      expect(local.requestCount).toEqual(3);
+      expect(count).toEqual(3);
+    });
+
+    it('should resolve a relative baseURL against the page', async () => {
+      vi.stubGlobal('location', { href: 'https://example.com/app/' });
+      const { sent } = await (async () => {
+        const urls: string[] = [];
+        const fetchSpy = vi
+          .spyOn(globalThis, 'fetch')
+          .mockImplementation(async (url, init) => {
+            urls.push(
+              `${url} ${(init?.headers as Headers).get('X-CSRF-Token')}`,
+            );
+            return new Response('ok');
+          });
+        const csrf = { token: () => 'abc' };
+        await new FetchCustom({ baseURL: '/api', csrf }).post('/users');
+        fetchSpy.mockRestore();
+        return { sent: urls };
+      })();
+      vi.unstubAllGlobals();
+      expect(sent).toEqual(['/api/users abc']);
+    });
+  });
+
+  describe('tracer', () => {
+    type Attributes = Record<string, string | number>;
+    const createTracer = () => {
+      const spans: {
+        name: string;
+        attributes: Attributes;
+        events: [string, Attributes][];
+        status?: number;
+        ended: number;
+      }[] = [];
+      const tracer: Tracer = {
+        startActiveSpan: (name, { attributes }, fn) => {
+          const span: (typeof spans)[number] = {
+            name,
+            attributes: { ...attributes },
+            events: [],
+            ended: 0,
+          };
+          spans.push(span);
+          return fn({
+            setAttributes: (added) => Object.assign(span.attributes, added),
+            addEvent: (...event) => span.events.push(event),
+            setStatus: ({ code }) => (span.status = code),
+            end: () => void span.ended++,
+          }) as ReturnType<typeof fn>;
+        },
+      };
+      return { tracer, spans };
+    };
+
+    it('should create a span for a successful call', async () => {
+      const { tracer, spans } = createTracer();
+      await new FetchCustom({ baseURL: base, tracer }).get('/json-type');
+      expect(spans).toEqual([
+        {
+          name: 'FetchCustom GET',
+          attributes: {
+            'http.request.method': 'GET',
+            'server.address': 'localhost',
+            'url.path': '/json-type',
+            'fetchcustom.attempts': 1,
+            'http.response.status_code': 200,
+          },
+          events: [],
+          ended: 1,
+        },
+      ]);
+    });
+
+    it('should group the attempts and record each retry', async () => {
+      const { tracer, spans } = createTracer();
+      const retry = { attempts: 3, delayMs: 2 };
+      await new FetchCustom({ baseURL: base, tracer, retry }).get(
+        'always-fails',
+      );
+      expect(spans).toHaveLength(1);
+      const [span] = spans;
+      const status = String(span?.attributes['http.response.status_code']);
+      expect(span?.attributes).toMatchObject({
+        'fetchcustom.attempts': 3,
+        'error.type': status,
+      });
+      expect(span?.status).toEqual(SpanStatusCode.ERROR);
+      const event = (count: number) => [
+        'fetchcustom.retry',
+        {
+          'fetchcustom.retry.count': count,
+          'fetchcustom.retry.delay_ms': 2,
+          'error.type': status,
+        },
+      ];
+      expect(span?.events).toEqual([event(1), event(2)]);
+      expect(span?.ended).toEqual(1);
+    });
+
+    it('should not report a status the server never sent', async () => {
+      const { tracer, spans } = createTracer();
+      await new FetchCustom({ tracer }).get('http://localhost:1/');
+      // Port 1 is blocked by fetch, so use a closed one too.
+      const closed = http.createServer();
+      await new Promise<void>((done) => closed.listen(0, done));
+      const { port } = closed.address() as AddressInfo;
+      await new Promise((done) => closed.close(done));
+      await new FetchCustom({ tracer }).get(`http://localhost:${port}/`);
+      for (const { attributes } of spans)
+        expect(attributes).not.toHaveProperty('http.response.status_code');
+      expect(spans[1]?.attributes['error.type']).toEqual('NetworkError');
+    });
+
+    it('should not record secrets', async () => {
+      const { tracer, spans } = createTracer();
+      const fetcher = new FetchCustom({
+        tracer,
+        baseURL: 'https://api.example.com',
+        allowAbsoluteUrls: false,
+      });
+      await fetcher.get('https://user:SECRET@localhost/?t=SECRET#SECRET');
+      await fetcher.get('data:,SECRET');
+      await fetcher.get('/', { headers: { Authorization: 'SECRET\r\nX: 1' } });
+      await fetcher.fetchCustom('/', { method: 'SECRET' });
+      expect(spans).toHaveLength(4);
+      expect(JSON.stringify(spans)).not.toContain('SECRET');
+      expect(spans[3]).toMatchObject({
+        name: 'FetchCustom HTTP',
+        attributes: { 'http.request.method': '_OTHER' },
+      });
+      for (const span of spans) expect(span.ended).toEqual(1);
     });
   });
 });
