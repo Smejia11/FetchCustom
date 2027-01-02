@@ -488,6 +488,12 @@ export class FetchCustom {
           };
         }
 
+        // Following a redirect could leave baseURL with the body and custom
+        // headers of the request, so hand the 3xx back as an error instead.
+        if (!this.allowAbsoluteUrls && initOptions?.redirect === undefined) {
+          initOptions = { ...initOptions, redirect: 'manual' };
+        }
+
         let res: Response;
         try {
           res = await fetch(requestInput, initOptions as RequestInit);

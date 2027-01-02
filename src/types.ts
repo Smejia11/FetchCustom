@@ -84,7 +84,9 @@ export interface FetchCustomOptions {
    * Set it to `false` to only accept relative strings that stay inside
    * `baseURL`. Absolute URLs, `URL` and `Request` inputs, and paths that leave
    * it (`../admin`) then fail without sending anything. `true` by default.
-   * Redirects and the URL returned by a request interceptor are not checked.
+   * Redirects are not followed either: they come back as an error with the 3xx
+   * response, unless the request sets its own `redirect`. The URL returned by a
+   * request interceptor is not checked.
    */
   allowAbsoluteUrls?: boolean;
   /** Log every request's duration and errors to the console. Off by default. */

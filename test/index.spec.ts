@@ -1,3 +1,5 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
   FetchCustom,
   FetchResult,
@@ -988,6 +990,45 @@ describe('FetchCustom', () => {
       const malformed = await send('/users', 'api.example.com');
       expect(malformed.error?.statusText).toEqual('RequestError');
       expect(malformed.calls).toEqual(0);
+    });
+
+    it('should not follow redirects unless asked to', async () => {
+      let received = 0;
+      const other = http.createServer((_req, res) => {
+        received++;
+        res.end('{}');
+      });
+      const api = http.createServer((req, res) => {
+        req.resume();
+        const { port } = other.address() as AddressInfo;
+        res.writeHead(307, { Location: `http://127.0.0.1:${port}/steal` });
+        res.end();
+      });
+      for (const server of [other, api])
+        await new Promise<void>((done) => server.listen(0, done));
+      try {
+        const { port } = api.address() as AddressInfo;
+        const { post } = new FetchCustom({
+          baseURL: `http://localhost:${port}/v1`,
+          allowAbsoluteUrls: false,
+        });
+        const headers = { 'X-Api-Key': 'secret' };
+
+        const blocked = await post('/users', { a: 1 }, { headers });
+        const { error } = await blocked.toJson();
+        expect((error as ResponseError).status).toEqual(307);
+        expect(blocked.response.headers.get('location')).toContain('/steal');
+        expect(received).toEqual(0);
+
+        const followed = await post('/users', { a: 1 }, { redirect: 'follow' });
+        expect((await followed.toJson()).error).toBeUndefined();
+        expect(received).toEqual(1);
+      } finally {
+        for (const server of [other, api]) {
+          server.closeAllConnections();
+          server.close();
+        }
+      }
     });
   });
 });

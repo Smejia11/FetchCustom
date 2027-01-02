@@ -146,7 +146,16 @@ const { error } = await (await api.get('../admin')).toJson();
 // error: The URL is outside baseURL. Nothing was sent.
 ```
 
-With `allowAbsoluteUrls: false`, only strings relative to `baseURL` are accepted, not `URL` or `Request` objects. It checks that the request stays inside `baseURL`, not which path it reaches there: `/users/../orders` is still accepted, and `encodeURIComponent` does not change an `id` that is exactly `..`, so validate the format of your values too. Redirects and the URL returned by a request interceptor are not checked.
+With `allowAbsoluteUrls: false`, only strings relative to `baseURL` are accepted, not `URL` or `Request` objects. It checks that the request stays inside `baseURL`, not which path it reaches there: `/users/../orders` is still accepted, and `encodeURIComponent` does not change an `id` that is exactly `..`, so validate the format of your values too. The URL returned by a request interceptor is not checked.
+
+Redirects are not followed either, because they could lead to another server: a 3xx response comes back as an `error`, with its target in `result.response.headers.get('location')`. Pass `redirect: 'follow'` in a request to follow them anyway.
+
+#### Security notes
+
+- Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
+- When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
+- `isShowLogsFetch`, `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't show these errors to your users.
+- Validate `data` before trusting it: the type in `toJson<T>()` is not checked at runtime.
 
 ### Timeout
 
