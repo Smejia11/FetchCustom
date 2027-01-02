@@ -104,6 +104,13 @@ export interface FetchCustomOptions {
    */
   stripDangerousKeys?: boolean;
   /**
+   * The largest body, in bytes and once decompressed, that `toJson`, `toText`
+   * and `toBlob` read. A larger one stops downloading and comes back as an
+   * `error`. 100 MB (100_000_000) by default; `Infinity` removes the limit.
+   * It does not apply to reading `response` directly.
+   */
+  maxResponseBytes?: number;
+  /**
    * A default Node/undici dispatcher (e.g. an `undici.Agent` tuned for
    * keep-alive) applied to every call made with this instance, unless a
    * call passes its own `dispatcher`. Create it once and reuse the same

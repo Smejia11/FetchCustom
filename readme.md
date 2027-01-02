@@ -13,6 +13,7 @@
 - **Base URL and shortcuts**: Set a `baseURL` once and call `get()` and `post()`.
 - **Timeout**: Cancel a request automatically after a configurable number of milliseconds.
 - **Retry**: Automatically retry failed requests with fixed or exponential backoff.
+- **Response size limit**: Stop reading a body that is too large, 100 MB by default.
 - **Interceptors**: Hook into a request before it is sent and a response before it is returned.
 - **Optional Fast Serialization**: Serialize the body with a compiled [`fast-json-stringify`](https://github.com/fastify/fast-json-stringify) function when you provide a JSON Schema.
 - **Optional Key Stripping**: Recursively remove `__proto__`/`constructor`/`prototype` keys from object/array bodies before serializing them.
@@ -191,6 +192,16 @@ await fetcher.fetchCustom('https://api.example.com/data');
 When a `429` or `503` response carries a `Retry-After` header, in seconds or as a date, the next attempt waits at least that long, also when `retryOn` decides the retries. If it asks for more than `maxRetryAfterMs`, the response is returned at once: retrying earlier would only be rejected again. The `signal` you pass cancels the wait; `timeout` applies to each attempt and doesn't count it.
 
 Use `jitter` when many clients may fail at the same time, so that they don't all retry at once.
+
+### Response size limit
+
+`toJson()`, `toText()` and `toBlob()` read up to 100 MB, so that a broken or malicious server can't exhaust the memory of your application. A larger body stops downloading and comes back as an `error`. The limit counts the decompressed size. Lower it if you know how large your responses are:
+
+```typescript
+const fetcher = new FetchCustom({ maxResponseBytes: 1_000_000 }); // 1 MB
+```
+
+Use `Infinity` to remove the limit. For large downloads, it is better to read `result.response.body` as a stream, which has no limit and does not keep everything in memory.
 
 ### Logging
 

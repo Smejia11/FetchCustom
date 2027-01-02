@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import {
   FetchCustom,
   FetchResult,
@@ -1029,6 +1030,96 @@ describe('FetchCustom', () => {
           server.close();
         }
       }
+    });
+  });
+
+  describe('maxResponseBytes', () => {
+    const respondWith = async (
+      body: BodyInit | null,
+      maxResponseBytes?: number,
+      headers?: Record<string, string>,
+    ) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(body, { headers }));
+      const fetcher = new FetchCustom({ maxResponseBytes });
+      const result = await fetcher.get('https://api.example.com');
+      fetchSpy.mockRestore();
+      return result;
+    };
+    /** Sends 1 MB chunks forever, or until `total` of them. */
+    const megabytes = (total = Infinity) => {
+      const state = { sent: 0, cancelled: false };
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (state.sent++ >= total) return controller.close();
+          controller.enqueue(new Uint8Array(1_000_000));
+        },
+        cancel() {
+          state.cancelled = true;
+        },
+      });
+      return { state, stream };
+    };
+
+    it.each(['toJson', 'toText', 'toBlob'] as const)(
+      'should return an error from %s over the limit',
+      async (read) => {
+        const exact = await (await respondWith('12345', 5))[read]();
+        expect(exact.error).toBeUndefined();
+        const over = await (await respondWith('123456', 5))[read]();
+        expect(over.data).toBeUndefined();
+        expect(over.error?.message).toContain('maxResponseBytes (5)');
+      },
+    );
+
+    it('should stop an endless body at 100 MB by default', async () => {
+      const { state, stream } = megabytes();
+      const { error } = await (await respondWith(stream)).toBlob();
+      expect(error?.message).toContain('maxResponseBytes (100000000)');
+      expect(state.cancelled).toBe(true);
+      expect(state.sent).toBeLessThan(110);
+    });
+
+    it('should read any size with Infinity', async () => {
+      const { stream } = megabytes(101);
+      const { data } = await (await respondWith(stream, Infinity)).toBlob();
+      expect(data?.size).toEqual(101_000_000);
+    });
+
+    it('should reject the body when the limit is NaN', async () => {
+      const { error } = await (await respondWith('1', NaN)).toText();
+      expect(error).toBeInstanceOf(Error);
+    });
+
+    it('should count decompressed bytes', async () => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Encoding': 'gzip' });
+        res.end(gzipSync(Buffer.alloc(1_000_000)));
+      });
+      await new Promise<void>((done) => server.listen(0, done));
+      try {
+        const { port } = server.address() as AddressInfo;
+        const { get } = new FetchCustom({ maxResponseBytes: 100_000 });
+        const result = await get(`http://localhost:${port}`);
+        const { error } = await result.toText();
+        expect(error?.message).toContain('maxResponseBytes');
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+
+    it('should keep the behavior of the native response', async () => {
+      const headers = { 'Content-Type': 'image/png' };
+      const blob = await (await respondWith('x', 5, headers)).toBlob();
+      expect(blob.data?.type).toEqual('image/png');
+      expect((await (await respondWith(null, 5)).toText()).data).toEqual('');
+
+      const result = await respondWith('{"a":1}', 50);
+      expect((await result.toJson()).data).toEqual({ a: 1 });
+      expect(result.response.bodyUsed).toBe(true);
+      expect((await result.toJson()).error).toBeInstanceOf(TypeError);
     });
   });
 });

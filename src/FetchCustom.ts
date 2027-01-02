@@ -346,6 +346,7 @@ export class FetchCustom {
   private defaultDispatcher?: unknown;
   private baseURL?: string;
   private allowAbsoluteUrls: boolean;
+  private maxResponseBytes?: number;
 
   constructor(options?: FetchCustomOptions) {
     this.fetchCustom = this.fetchCustom.bind(this);
@@ -358,6 +359,7 @@ export class FetchCustom {
     this.stripDangerousKeysOption = options?.stripDangerousKeys ?? false;
     this.defaultDispatcher = options?.dispatcher;
     this.baseURL = options?.baseURL?.toString();
+    this.maxResponseBytes = options?.maxResponseBytes;
     this.allowAbsoluteUrls = options?.allowAbsoluteUrls ?? true;
   }
 
@@ -386,7 +388,11 @@ export class FetchCustom {
       const outcome =
         this.rejectedInput(input) ??
         (await this.request(resolveInput(input, this.baseURL), init));
-      return new FetchResult(outcome, Date.now() - start);
+      return new FetchResult(
+        outcome,
+        Date.now() - start,
+        this.maxResponseBytes,
+      );
     } finally {
       if (this.isShowLogsFetch)
         console.log(`Fetch took ${Date.now() - start} ms`);
