@@ -168,6 +168,13 @@ export interface FetchCustomOptions {
    */
   stripDangerousKeys?: boolean;
   /**
+   * Make `toJson` return an `error` when the response has a `__proto__` key, or
+   * a `constructor` with a `prototype`, at any depth: merging them into another
+   * object could change its prototype. `stripDangerousKeys` is for the bodies
+   * you send. Default: false.
+   */
+  rejectDangerousKeys?: boolean;
+  /**
    * The largest body, in bytes and once decompressed, that `toJson`, `toText`
    * and `toBlob` read. A larger one stops downloading and comes back as an
    * `error`. 100 MB (100_000_000) by default; `Infinity` removes the limit.

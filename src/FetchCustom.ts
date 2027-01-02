@@ -547,6 +547,7 @@ export class FetchCustom {
   private retryOptions?: RetryOptions;
   private interceptorsOptions?: Interceptors;
   private stripDangerousKeysOption: boolean;
+  private rejectDangerousKeys: boolean;
   private defaultDispatcher?: unknown;
   private baseURL?: string;
   private allowAbsoluteUrls: boolean;
@@ -566,6 +567,7 @@ export class FetchCustom {
     this.retryOptions = options?.retry;
     this.interceptorsOptions = options?.interceptors;
     this.stripDangerousKeysOption = options?.stripDangerousKeys ?? false;
+    this.rejectDangerousKeys = options?.rejectDangerousKeys ?? false;
     this.defaultDispatcher = options?.dispatcher;
     this.baseURL = options?.baseURL?.toString();
     this.csrf = options?.csrf;
@@ -625,6 +627,7 @@ export class FetchCustom {
         outcome,
         Date.now() - start,
         this.maxResponseBytes,
+        this.rejectDangerousKeys,
       );
     } finally {
       if (this.isShowLogsFetch)

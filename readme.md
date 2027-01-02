@@ -21,6 +21,7 @@
 - **Interceptors**: Hook into a request before it is sent and a response before it is returned.
 - **Optional Fast Serialization**: Serialize the body with a compiled [`fast-json-stringify`](https://github.com/fastify/fast-json-stringify) function when you provide a JSON Schema.
 - **Optional Key Stripping**: Recursively remove `__proto__`/`constructor`/`prototype` keys from object/array bodies before serializing them.
+- **Optional Key Rejection**: Fail when a response brings a `__proto__` key that could change a prototype.
 - **Custom Dispatcher**: Plug in a Node/undici `Agent` to tune keep-alive/connection pooling, either as a per-instance default or per call.
 
 ## Requirements
@@ -249,7 +250,7 @@ await api.get('/users'); // without it
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
 - When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
 - `result.error` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
-- Validate `data` before trusting it: pass a schema to `toJson`, because the type in `toJson<T>()` is not checked at runtime.
+- Validate `data` before trusting it: pass a schema to `toJson`, because the type in `toJson<T>()` is not checked at runtime. If you don't use one, turn on [`rejectDangerousKeys`](#rejecting-dangerous-keys-in-a-response).
 
 ### Timeout
 
@@ -426,6 +427,31 @@ await fetcher.fetchCustom('https://api.example.com/users', {
 ```
 
 Reuse the same `bodySchema` object reference across calls so the compiled serializer is cached instead of recompiled on every request.
+
+### Rejecting dangerous keys in a response
+
+Copying or merging an object that comes from another API can change its prototype, if that API is malicious or was compromised:
+
+```typescript
+// The API answers {"name":"Ada","__proto__":{"isAdmin":true}}
+const user = Object.assign({}, data);
+user.isAdmin; // true
+```
+
+With `rejectDangerousKeys`, `toJson()` returns an `error` instead:
+
+```typescript
+const api = new FetchCustom({ rejectDangerousKeys: true });
+
+const { error } = await (await api.get('/users/1')).toJson();
+// error: The response contains a dangerous key: __proto__
+```
+
+- It rejects `__proto__`, and `constructor` if it contains `prototype`, at any depth. A field that is just called `constructor` is accepted.
+- It is checked before the schema you pass to `toJson`. `result.ok` is still `true`, and the request is not retried.
+- It is off by default, and only applies to `toJson()`: not to `toText()`, `toBlob()` or `result.response`.
+
+**It does not look for SQL or HTML**, which can be valid data. Use parameterized queries and escape what you show, and pass a schema to `toJson` to accept only the fields you expect.
 
 ### Stripping dangerous keys from the body
 
