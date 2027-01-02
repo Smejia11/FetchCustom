@@ -1,4 +1,9 @@
-import { FetchCustom, FetchResult, type RetryOptions } from '../src/index';
+import {
+  FetchCustom,
+  FetchResult,
+  ResponseError,
+  type RetryOptions,
+} from '../src/index';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import TestServer from './utils/server';
 
@@ -35,10 +40,11 @@ describe('FetchCustom', () => {
     const result = await instance.fetchCustom(url);
     expect(result).to.be.an.instanceof(FetchResult);
     expect(result.response).to.be.an.instanceof(Response);
-    const { data } = await result.toJson();
-    expect(data).toEqual({
-      test: 'json',
-    });
+    const { data, error } = await result.toJson();
+    expect(data).toBeUndefined();
+    expect(error).toBe(result.showResponseErrorClass());
+    // What the server sent is still available.
+    expect(await result.response.json()).toEqual({ test: 'json' });
   });
 
   it('should make a successful request validate isShowResponseErrorClass', async () => {
@@ -75,7 +81,8 @@ describe('FetchCustom', () => {
       signal: AbortSignal.timeout(50),
     });
     const res = await result.toJson();
-    expect(res.data).exist;
+    expect(res.data).toBeUndefined();
+    expect(res.error).toBe(result.showResponseErrorClass());
     expect(result.isTimeoutError).equal(true);
   });
 
@@ -535,7 +542,7 @@ describe('FetchCustom', () => {
     expect(text).toContain('Status: 400');
     expect(text).not.toContain('Body:');
     // The body is still there for the caller to read.
-    expect((await result.toJson()).data).toEqual({ test: 'json' });
+    expect(await result.response.json()).toEqual({ test: 'json' });
 
     const error = result.showResponseErrorClass()!;
     error.body = { reason: 'bad' };
@@ -750,5 +757,43 @@ describe('FetchCustom', () => {
         await run(429, '30', undefined, { signal: controller.signal }),
       ).toEqual({ status: 408, waited: 300, calls: 1 });
     });
+  });
+
+  describe('reading the result of a failed request', () => {
+    it.each(['toJson', 'toText', 'toBlob'] as const)(
+      'should return the failure from %s on an HTTP error',
+      async (read) => {
+        const url = `${base}json-type-400-status`;
+        const result = await new FetchCustom().fetchCustom(url);
+        const { data, error } = await result[read]();
+        expect(data).toBeUndefined();
+        expect(error).toBeInstanceOf(ResponseError);
+        expect((error as ResponseError).status).toEqual(400);
+      },
+    );
+
+    it('should return the failure when the server is down', async () => {
+      const result = await new FetchCustom().fetchCustom('http://localhost:1/');
+      const { data, error } = await result.toJson();
+      expect(data).toBeUndefined();
+      expect(error?.message).toContain('NetworkError');
+    });
+  });
+
+  it('should explain how to fix a missing fast-json-stringify', async () => {
+    vi.doMock('fast-json-stringify', () => {
+      throw new Error('Cannot find package');
+    });
+    const fetcher = new FetchCustom({ retry: { attempts: 3, delayMs: 1 } });
+    const result = await fetcher.fetchCustom(`${base}echo`, {
+      method: 'PUT',
+      body: { a: 1 },
+      bodySchema: { type: 'object' },
+    });
+    vi.doUnmock('fast-json-stringify');
+    expect((await result.toJson()).error?.message).toContain(
+      'npm i fast-json-stringify',
+    );
+    expect(local.requestCount).toEqual(0);
   });
 });

@@ -23,4 +23,16 @@ describe('fetchCustom body types', () => {
     // @ts-expect-error a number is not a valid body
     fetchCustom('/', { body: 1 });
   });
+
+  it('should narrow data once error is checked', async () => {
+    const result = await fetchCustom('/');
+    const { data, error } = await result.toJson<User>();
+    if (error) {
+      error.message;
+      // @ts-expect-error there is no data when there is an error
+      data.name;
+    } else {
+      data.name;
+    }
+  });
 });
