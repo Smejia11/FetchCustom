@@ -1,5 +1,14 @@
 # fetchcustom
 
+## 5.5.0
+
+### Minor Changes
+
+- 4900d72: feat: validate responses with a schema, and query parameters
+
+  - `toJson(schema)` checks the body with any Standard Schema (Zod, Valibot, ArkType...), infers the type of `data` and returns a `ValidationError` if it does not match. `toJson<T>()` works as before.
+  - `query` adds encoded parameters to the URL: `api.get('/users', { query: { page: 2 } })`.
+
 ## 5.4.0
 
 ### Minor Changes
