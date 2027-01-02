@@ -33,6 +33,15 @@ export type GetRequestInit = Omit<
 /** Options of `post()`, which takes the body as its own argument. */
 export type PostRequestInit = Omit<FetchCustomRequestInit, 'method' | 'body'>;
 
+/** Options of `put()`, which takes the body as its own argument. */
+export type PutRequestInit = PostRequestInit;
+
+/** Options of `patch()`, which takes the body as its own argument. */
+export type PatchRequestInit = PostRequestInit;
+
+/** Options of `delete()`, which sets the method. */
+export type DeleteRequestInit = Omit<FetchCustomRequestInit, 'method'>;
+
 export interface RetryOptions {
   attempts: number;
   delayMs?: number;
@@ -89,7 +98,11 @@ export interface FetchCustomOptions {
    * request interceptor is not checked.
    */
   allowAbsoluteUrls?: boolean;
-  /** Log every request's duration and errors to the console. Off by default. */
+  /**
+   * Log every request's duration and failures to the console. Query strings,
+   * headers, bodies and error messages are left out, as they may hold secrets.
+   * Off by default.
+   */
   isShowLogsFetch?: boolean;
   timeout?: number;
   retry?: RetryOptions;

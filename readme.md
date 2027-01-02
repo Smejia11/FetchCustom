@@ -10,7 +10,7 @@
 - **Custom Error Handling**: Provides a `ResponseError` class for detailed error messages, including HTTP status codes and status text.
 - **Data Parsing**: Supports methods for parsing responses as JSON, text, or blobs.
 - **Resolve Pattern**: Uses the resolve pattern to handle success and error states more gracefully.
-- **Base URL and shortcuts**: Set a `baseURL` once and call `get()` and `post()`.
+- **Base URL and shortcuts**: Set a `baseURL` once and call `get()`, `post()`, `put()`, `patch()` and `delete()`.
 - **Timeout**: Cancel a request automatically after a configurable number of milliseconds.
 - **Retry**: Automatically retry failed requests with fixed or exponential backoff.
 - **Response size limit**: Stop reading a body that is too large, 100 MB by default.
@@ -113,16 +113,26 @@ if (result.error) {
 }
 ```
 
-### Base URL, `get()` and `post()`
+### Base URL and shortcuts
 
 ```typescript
 const api = new FetchCustom({ baseURL: 'https://api.example.com/v1' });
 
 const users = await api.get('/users?page=2');
 const created = await api.post('/users', { name: 'Ada' });
+const replaced = await api.put('/users/1', { name: 'Ada', role: 'admin' });
+const updated = await api.patch('/users/1', { role: 'admin' });
+const deleted = await api.delete('/users/1');
 ```
 
-`get(input, init?)` and `post(input, body?, init?)` return the same `FetchResult` as `fetchCustom` and accept the same options. Use `fetchCustom` for any other method.
+| Shortcut                                                                | Retried by default |
+| ----------------------------------------------------------------------- | ------------------ |
+| `get(input, init?)`, `delete(input, init?)`, `put(input, body?, init?)` | Yes                |
+| `post(input, body?, init?)`, `patch(input, body?, init?)`               | No                 |
+
+They return the same `FetchResult` as `fetchCustom` and accept the same options. The last column only matters if you configure [`retry`](#retry). If an API needs a body in a `DELETE`, pass it in the options: `api.delete('/users', { body: { ids: [1, 2] } })`. Use `fetchCustom` for any other method.
+
+A successful `DELETE`, `PUT` or `PATCH` often has an empty body (`204 No Content`), which is not valid JSON, so `toJson()` returns an `error`. To know whether the request worked, check `result.showResponseErrorClass()`, or read the body with `toText()`.
 
 `baseURL` keeps its own path, with or without slashes at the joint: `/users` and `users` both go to `https://api.example.com/v1/users`. It must not include a query string. Absolute URLs, `URL` objects and `Request` objects are used as they are.
 
@@ -155,7 +165,7 @@ Redirects are not followed either, because they could lead to another server: a 
 
 - Use `https://` in `baseURL`, so that nobody on the network can read or change your requests.
 - When `fetch` follows a redirect to another server it drops `Authorization` and `Cookie`, but not custom headers such as `X-Api-Key`, nor the body of a 307 or 308. `allowAbsoluteUrls: false` or `redirect: 'manual'` prevents it.
-- `isShowLogsFetch`, `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't show these errors to your users.
+- `showResponseErrorClass()` and `showResponseErrorClassToString()` can include the URL and the response headers, `Set-Cookie` among them. Don't put secrets in URLs, and don't log these errors as they are or show them to your users.
 - Validate `data` before trusting it: the type in `toJson<T>()` is not checked at runtime.
 
 ### Timeout
@@ -205,7 +215,14 @@ Use `Infinity` to remove the limit. For large downloads, it is better to read `r
 
 ### Logging
 
-Nothing is logged by default. Pass `isShowLogsFetch: true` to log the duration and errors of every request to the console. Logged errors include the response headers, which may hold sensitive values such as cookies.
+Nothing is logged by default. Pass `isShowLogsFetch: true` to log the duration and failures of every request to the console:
+
+```text
+RESPONSE_FETCH_ERR GET https://api.example.com/users?*** -> 401 Unauthorized
+Fetch took 35 ms
+```
+
+Logs leave out what may be secret: the user, password, query string and fragment of the URL, headers, bodies and error messages. The path is logged, so don't put secrets in it. For the full details of a failure, use `showResponseErrorClass()`.
 
 ### Interceptors
 
@@ -295,7 +312,7 @@ const fetcher = new FetchCustom({ dispatcher: keepAliveAgent });
 await fetcher.fetchCustom('https://api.example.com/data');
 ```
 
-You can also override it for a single call by passing `dispatcher` directly to `fetchCustom`. This isn't a proxy — `dispatcher` only controls how *this* client manages its own connections. To actually route requests through an HTTP proxy, pass an `undici.ProxyAgent` instead; that's a different (and separately installed) concern from keep-alive tuning.
+You can also override it for a single call by passing `dispatcher` directly to `fetchCustom`. This isn't a proxy — `dispatcher` only controls how _this_ client manages its own connections. To actually route requests through an HTTP proxy, pass an `undici.ProxyAgent` instead; that's a different (and separately installed) concern from keep-alive tuning.
 
 ## Error Handling
 
@@ -334,11 +351,15 @@ if (error) {
   ```typescript
   // 3.x
   await fetcher.fetchCustom(url);
-  if (fetcher.isTimeoutError) { /* ... */ }
+  if (fetcher.isTimeoutError) {
+    /* ... */
+  }
 
   // 4.x
   const result = await fetcher.fetchCustom(url);
-  if (result.isTimeoutError) { /* ... */ }
+  if (result.isTimeoutError) {
+    /* ... */
+  }
   ```
 
 - **`POST` and `PATCH` are no longer retried by default.** To retry them too: `retryOn: (error, response) => response.status === 408 || response.status >= 500`.

@@ -46,4 +46,16 @@ describe('fetchCustom body types', () => {
     // @ts-expect-error the method is fixed
     post('/', user, { method: 'PUT' });
   });
+
+  it('should type put, patch and delete', () => {
+    const api = new FetchCustom({ baseURL: 'https://x.example' });
+    api.put('/', user, { bodySchema: {} });
+    api.patch('/', user);
+    api.delete('/');
+    api.delete('/', { body: user });
+    // @ts-expect-error the method is fixed
+    api.put('/', user, { method: 'POST' });
+    // @ts-expect-error the method is fixed
+    api.delete('/', { method: 'POST' });
+  });
 });

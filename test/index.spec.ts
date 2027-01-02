@@ -1,10 +1,13 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { format } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import {
   FetchCustom,
   FetchResult,
   ResponseError,
+  type FetchCustomOptions,
+  type FetchCustomRequestInit,
   type RetryOptions,
 } from '../src/index';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
@@ -1120,6 +1123,172 @@ describe('FetchCustom', () => {
       expect((await result.toJson()).data).toEqual({ a: 1 });
       expect(result.response.bodyUsed).toBe(true);
       expect((await result.toJson()).error).toBeInstanceOf(TypeError);
+    });
+  });
+
+  describe('put, patch and delete', () => {
+    type Sent = { method: string; url: string; body: string; type?: string };
+    let server: http.Server;
+    let sent: Sent[];
+    let status: number;
+    let baseURL: string;
+
+    beforeEach(async () => {
+      sent = [];
+      status = 200;
+      server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          const { method = '', url = '', headers } = req;
+          sent.push({ method, url, body, type: headers['content-type'] });
+          res.writeHead(status);
+          res.end();
+        });
+      });
+      await new Promise<void>((done) => server.listen(0, done));
+      const { port } = server.address() as AddressInfo;
+      baseURL = `http://localhost:${port}/v1`;
+    });
+
+    afterEach(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    it.each(['put', 'patch'] as const)(
+      'should send a JSON body with %s',
+      async (name) => {
+        const { [name]: send } = new FetchCustom({ baseURL });
+        await send('/users/1', { name: 'Ada' });
+        await send('/users/1', 'plain', { headers: { 'X-Test': '1' } });
+        await send('/users/1');
+        const method = name.toUpperCase();
+        expect(sent).toMatchObject([
+          { method, url: '/v1/users/1', body: '{"name":"Ada"}' },
+          { method, body: 'plain' },
+          { method, body: '' },
+        ]);
+        expect(sent[0]?.type).toEqual('application/json');
+      },
+    );
+
+    it('should send a DELETE with or without a body', async () => {
+      const { delete: remove } = new FetchCustom({ baseURL });
+      await remove('/users/1');
+      await remove('/users', { body: { ids: [1, 2] } });
+      expect(sent).toMatchObject([
+        { method: 'DELETE', url: '/v1/users/1', body: '' },
+        { method: 'DELETE', url: '/v1/users', body: '{"ids":[1,2]}' },
+      ]);
+    });
+
+    it('should treat a 204 as a success', async () => {
+      status = 204;
+      const result = await new FetchCustom({ baseURL }).delete('/users/1');
+      expect(result.showResponseErrorClass()).toBeUndefined();
+      expect(await result.toText()).toEqual({ data: '', error: undefined });
+    });
+
+    it.each([
+      ['put', 3],
+      ['delete', 3],
+      ['patch', 1],
+    ] as const)('should send %s %i time(s) on a 500', async (name, times) => {
+      status = 500;
+      const retry = { attempts: 3, delayMs: 1 };
+      await new FetchCustom({ baseURL, retry })[name]('/users/1');
+      expect(sent).toHaveLength(times);
+    });
+  });
+
+  describe('logs', () => {
+    const logsOf = async (
+      input: string | URL | Request,
+      init?: FetchCustomRequestInit,
+      options?: FetchCustomOptions,
+    ) => {
+      const lines: string[] = [];
+      const write = (...args: unknown[]) => void lines.push(format(...args));
+      const log = vi.spyOn(console, 'log').mockImplementation(write);
+      const error = vi.spyOn(console, 'error').mockImplementation(write);
+      const fetcher = new FetchCustom({ isShowLogsFetch: true, ...options });
+      const result = await fetcher.fetchCustom(input, init);
+      log.mockRestore();
+      error.mockRestore();
+      const failures = lines.filter((line) => !line.startsWith('Fetch took'));
+      return { failures, result };
+    };
+
+    it('should log an HTTP error without cookies or query values', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response('SECRET', {
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: { 'Set-Cookie': 'sid=SECRET' },
+        }),
+      );
+      const { failures, result } = await logsOf(
+        'https://api.example.com/users?token=SECRET#SECRET',
+        { headers: { Authorization: 'SECRET' } },
+      );
+      fetchSpy.mockRestore();
+      expect(failures).toEqual([
+        'RESPONSE_FETCH_ERR GET https://api.example.com/users?*** -> 401 Unauthorized',
+      ]);
+      // The error itself is still complete.
+      expect(result.showResponseErrorClass()?.headers['set-cookie']).toEqual(
+        'sid=SECRET',
+      );
+    });
+
+    it.each<
+      [
+        string,
+        string | URL | Request,
+        FetchCustomRequestInit?,
+        FetchCustomOptions?,
+      ]
+    >([
+      ['credentials in the URL', 'https://user:SECRET@localhost:1/'],
+      ['credentials in a URL object', new URL('https://u:SECRET@localhost:1/')],
+      ['a query in a Request', new Request('http://localhost:1/?t=SECRET')],
+      ['a malformed URL', 'https://user:SECRET@[bad/?token=SECRET'],
+      ['a relative URL', '/users?token=SECRET'],
+      [
+        'an invalid header',
+        'http://localhost:1/',
+        { headers: { Authorization: 'SECRET\r\nX: 1' } },
+      ],
+      ['an invalid method', 'http://localhost:1/', { method: 'A\nSECRET' }],
+      [
+        'an interceptor that throws',
+        'http://localhost:1/',
+        {},
+        {
+          interceptors: {
+            request: () => {
+              throw new Error('SECRET');
+            },
+          },
+        },
+      ],
+      [
+        'an abort reason',
+        'http://localhost:1/',
+        { signal: AbortSignal.abort(new DOMException('SECRET', 'AbortError')) },
+      ],
+      [
+        'a rejected data URL',
+        'data:,SECRET',
+        {},
+        { baseURL: 'https://api.example.com', allowAbsoluteUrls: false },
+      ],
+    ])('should not log %s', async (_name, input, init, options) => {
+      const { failures } = await logsOf(input, init, options);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatch(/^RESPONSE_FETCH_ERR [^\n]+ -> \d{3}/);
+      expect(failures[0]).not.toContain('SECRET');
     });
   });
 });
